@@ -262,6 +262,8 @@ RobotBase::ConnectedBody::ConnectedBody(RobotBasePtr probot, const RobotBase::Co
 RobotBase::ConnectedBody::ConnectedBody(RobotBasePtr probot, const ConnectedBody &connectedBody, int cloningoptions)
 {
     *this = connectedBody;
+    // deep copy _info, otherwise _UpdateConnectedBodyInfo of the clone writes to the infos of connectedBody, which can be in another env
+    connectedBody.ExtractInfo(_info);
     _pDummyJointCache = probot->GetJoint(_dummyPassiveJointName);
     FOREACH(itinfo, _vResolvedLinkNames) {
         itinfo->second = probot->GetLink(itinfo->first);
