@@ -3,6 +3,11 @@
 ChangeLog
 #########
 
+Version 0.176.3
+===============
+
+- ``RobotBase::Clone`` copies the infos of each connected body instead of sharing them with the original robot.
+
 Version 0.176.2
 ===============
 
