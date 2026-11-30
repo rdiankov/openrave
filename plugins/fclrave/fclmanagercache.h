@@ -207,7 +207,7 @@ private:
     uint64_t _nLastSyncRevision = 0; ///< FCLSpace revision at the last Synchronize. 0 means the next Synchronize revisits every body
     uint64_t _nLastEnsureBodiesRevision = 0; ///< FCLSpace revision at the last EnsureBodies, separate because Synchronize reads the same marks
     std::vector<int> _vecChangedBodyIndicesCache; ///< cache, environment body indices changed since _nLastSyncRevision
-    bool _bRetryAttachedBodies = false; ///< true when an attached body was skipped because FCLSpace had not initialized it yet
+    bool _bRetryAttachedBodies = false; ///< true when an attached body has to be re-added because FCLSpace had not initialized it yet or dropped it
 
     std::vector<int8_t> _vecExcludeBodyIndices; ///< any bodies that should not be considered inside the manager, used with environment mode. includes environment body index of of bodies who should be excluded.
     CollisionGroup _tmpSortedBuffer; ///< cache, sorted so that we can efficiently search
