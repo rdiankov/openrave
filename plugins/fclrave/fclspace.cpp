@@ -59,12 +59,9 @@ void FCLSpace::DestroyEnvironment()
         if (!pbody) {
             continue;
         }
-        // managers outlive DestroyEnvironment and still hold collision objects from these infos, so mark
-        // before resetting to force them to revisit every body. The position in _vecInitializedBodies is the
-        // environment body index the body was initialized under, which is also the index the managers cached
-        // it under and the index it still has: Prop_BodyRemoved runs RemoveUserData before the environment
-        // unassigns the index, so a body whose index changed is no longer in _vecInitializedBodies at all.
-        // Index both the mark and the info off that position so the two cannot drift apart.
+        // managers outlive DestroyEnvironment and hold collision objects from these infos, so mark every body.
+        // the position in _vecInitializedBodies is the index the body was initialized and cached under, so
+        // index both the mark and the info off it
         _MarkBodyChanged(envBodyIndex);
         if (envBodyIndex < (int)_currentpinfo.size()) {
             FCLKinBodyInfoPtr& pinfo = _currentpinfo.at(envBodyIndex);
@@ -375,14 +372,8 @@ std::string const& FCLSpace::GetBVHRepresentation() const {
 void FCLSpace::Synchronize()
 {
     // We synchronize only the initialized bodies, which differs from oderave.
-    //
-    // This stays a full scan on purpose. Not every pose change reaches a change callback: several places
-    // bump the body update stamp by writing it directly, without going through
-    // _PostprocessChangedParameters (KinBody::Link::SetTransform and KinBody::IncrementUpdateStamp among
-    // them). Comparing the update stamp here is the only thing that catches those, and it is just an
-    // integer compare per body.
-    // _Synchronize records a revision for the bodies it actually refreshes, which is what lets the
-    // collision managers skip the far more expensive walk over their own caches.
+    // This stays a full scan: Link::SetTransform and IncrementUpdateStamp bump the update stamp without a
+    // change callback, so only this integer compare catches them. _Synchronize marks what it refreshes.
     for (const KinBodyConstPtr& pbody : _vecInitializedBodies) {
         if (!pbody) {
             continue;
@@ -753,9 +744,8 @@ void FCLSpace::_Synchronize(FCLKinBodyInfo& info, const KinBody& body)
 {
     //KinBodyPtr pbody = info.GetBody();
     if( info.nLastStamp != body.GetUpdateStamp()) {
-        // the collision objects of this info are about to move, so any manager caching them has to revisit it.
-        // mark before mutating, like every other mark site.
-        // the body is right here, so read the index off it rather than off info.nEnvBodyIndex
+        // mark before mutating: managers caching these collision objects have to revisit the body.
+        // read the index off the body, which is right here, rather than off info.nEnvBodyIndex
         _MarkBodyChanged(body.GetEnvironmentBodyIndex());
         // advance the stamp before the check below, so a body with a stale vlinks throws once rather than on
         // every call: Synchronize() has no per-body try/catch, so a repeating throw would stop every body

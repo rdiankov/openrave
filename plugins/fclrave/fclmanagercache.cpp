@@ -141,6 +141,7 @@ void FCLCollisionManagerInstance::InitBodyManager(KinBodyConstPtr pbody, bool bT
     }
     _nLastSyncRevision = 0; // every cache entry was just invalidated, so the next Synchronize has to revisit all bodies
     _nLastEnsureBodiesRevision = 0; // likewise for the next EnsureBodies
+    _bRetryAttachedBodies = false;
     const EnvironmentBase& env = *pbody->GetEnv();
     int maxBodyIndex = env.GetMaxEnvironmentBodyIndex();
     EnsureVectorSize(_vecCachedBodies, maxBodyIndex + 1);
@@ -248,12 +249,9 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
     // Clear our scratch buffer
     _tmpSortedBuffer.resize(0);
 
-    // Visit only the bodies FCLSpace recorded as changed since this function last ran, instead of every
-    // body in the environment: a body can only need adding here if something changed it, and every path
-    // that fills its info marks it (InitKinBody in particular). vbodies is FCLSpace::GetEnvBodies(),
-    // which is indexed by environment body index.
-    // This cursor is separate from _nLastSyncRevision on purpose: Synchronize runs right after this from
-    // _GetEnvManager and has to see the same marks, so the two must not consume from one cursor.
+    // Visit only the bodies marked since this function last ran: every path that fills an info marks it.
+    // vbodies is FCLSpace::GetEnvBodies(), indexed by environment body index. The cursor is separate from
+    // _nLastSyncRevision because Synchronize runs right after this on the same marks.
     const uint64_t currentSpaceRevision = _fclspace.GetCurrentRevision();
     _fclspace.CollectBodyIndicesChangedAfter(_nLastEnsureBodiesRevision, _vecChangedBodyIndicesCache);
 
@@ -316,8 +314,7 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
     // Clear our cached collision body vector to ensure we don't prolong the lifetime of any collision objects
     _ensureBodiesCollisionObjectsCache.clear();
 
-    // only advance once the loop and the bulk register finished, for the same reason Synchronize advances
-    // its cursor last: a throw part way through must leave the unprocessed marks for the next call
+    // advance only after the loop and the bulk register, so a throw leaves the marks for the next call
     _nLastEnsureBodiesRevision = currentSpaceRevision;
 }
 
@@ -475,10 +472,8 @@ void FCLCollisionManagerInstance::Synchronize() {
     _fclspace.CollectBodyIndicesChangedAfter(_nLastSyncRevision, _vecChangedBodyIndicesCache);
     for (const int bodyIndexCached : _vecChangedBodyIndicesCache) {
         if (bodyIndexCached < 1 || bodyIndexCached >= (int)_vecCachedBodies.size()) {
-            // dropping the mark for an out-of-range index is safe: growing _vecCachedBodies only appends
-            // invalid entries with no registered collision objects, and every place that fills a slot
-            // (EnsureBodies, InitBodyManager, the attached-bodies tail below) reads the stamps at that
-            // moment, so there is nothing left for this loop to catch up on
+            // safe to drop: slots past the end hold no collision objects, and whoever fills one later
+            // (EnsureBodies, InitBodyManager, the attached-bodies block below) reads the stamps at that moment
             continue;
         }
         KinBodyCache& cache = _vecCachedBodies[bodyIndexCached];
@@ -504,12 +499,9 @@ void FCLCollisionManagerInstance::Synchronize() {
         pinfo = cache.pwinfo.lock();
         const FCLSpace::FCLKinBodyInfoPtr& pnewinfo = _fclspace.GetInfo(body); // necessary in case pinfos were swapped!
         if (!pnewinfo) {
-            // the space no longer tracks this body even though it is still in the environment, which is what
-            // DestroyEnvironment leaves behind. The LinkInfos backing our collision objects are gone, so drop them.
-            // a body manager has no other way back: it only revisits its attached bodies when
-            // nAttachedBodiesUpdateStamp changes, and re-initializing the body in the space does not change it.
-            // an environment manager needs nothing here: re-initializing the body in the space records a new
-            // mark (InitKinBody), which EnsureBodies' own cursor picks up and re-adds the body from
+            // the space dropped this body (DestroyEnvironment), so the LinkInfos behind our objects are gone.
+            // a body manager only revisits attached bodies when their stamp changes, so it has to retry them;
+            // an environment manager re-adds the body in EnsureBodies once InitKinBody marks it again
             if (!!ptrackingbody) {
                 _bRetryAttachedBodies = true;
             }
@@ -839,9 +831,8 @@ void FCLCollisionManagerInstance::Synchronize() {
     if (bcallsetup) {
         pmanager->setup();
     }
-    // only advance once everything above succeeded: the loops index with at(), and _AddBody, registerObjects
-    // and setup all allocate, so any of them can throw. Advancing earlier would drop every body after the
-    // throwing one from all future calls, leaving their collision objects out of the manager for good
+    // advance only after everything above succeeded: at(), _AddBody, registerObjects and setup can all
+    // throw, and advancing earlier would drop the marks of every body after the throwing one
     _nLastSyncRevision = currentSpaceRevision;
 }
 

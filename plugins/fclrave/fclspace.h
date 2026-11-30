@@ -231,13 +231,8 @@ public:
     }
 
     /// \brief revision of this space, incremented every time a body's FCLKinBodyInfo changes.
-    ///
-    /// Consumers that mirror FCLKinBodyInfo state in their own per-body caches record this value after
-    /// synchronizing, then pass it back to CollectBodyIndicesChangedAfter to revisit only what changed.
-    ///
-    /// Note this tracks changes to the *info*, not to the KinBody. Not every pose change reaches a change
-    /// callback (KinBody::Link::SetTransform bumps the body update stamp without firing one), so the mark
-    /// is set by _Synchronize when it actually refreshes an info, rather than at the point of mutation.
+    /// Consumers record it after synchronizing and pass it to CollectBodyIndicesChangedAfter to revisit only
+    /// what changed. It tracks the info, not the KinBody: _Synchronize marks a body when it refreshes its info.
     inline uint64_t GetCurrentRevision() const {
         return _nCurrentRevision;
     }
@@ -382,7 +377,7 @@ private:
 
     uint64_t _nCurrentRevision = 0; ///< incremented every time any tracked body changes
     std::vector<uint64_t> _vecBodyRevisions; ///< per environment body index, revision at which that body last changed. 0 means it has never been recorded
-    std::vector<std::pair<uint64_t, int> > _vecChangedBodyIndices; ///< (revision, environment body index) sorted by revision, so "changed after" queries binary search then walk the tail contiguously. Holds superseded entries, which _IsCurrentChangedBodyEntry skips
+    std::vector<std::pair<uint64_t, int> > _vecChangedBodyIndices; ///< (revision, environment body index) sorted by revision, including superseded entries, which _IsCurrentChangedBodyEntry skips
     size_t _numCurrentChangedBodyEntries = 0; ///< number of bodies recorded at least once, i.e. how many entries of _vecChangedBodyIndices are not superseded
 
     bool _bIsSelfCollisionChecker; // Currently not used
