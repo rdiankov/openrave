@@ -54,20 +54,13 @@ FCLSpace::FCLSpace(EnvironmentBasePtr penv, const std::string& userdatakey)
 void FCLSpace::DestroyEnvironment()
 {
     RAVELOG_VERBOSE_FORMAT("destroying fcl collision environment (env %d) (userdatakey %s)", _penv->GetId()%_userdatakey);
-    for (int envBodyIndex = 0; envBodyIndex < (int)_vecInitializedBodies.size(); ++envBodyIndex) {
-        const KinBodyConstPtr& pbody = _vecInitializedBodies[envBodyIndex];
+    for (KinBodyConstPtr pbody : _vecInitializedBodies) {
         if (!pbody) {
             continue;
         }
-        // managers outlive DestroyEnvironment and hold collision objects from these infos, so mark every body.
-        // the position in _vecInitializedBodies is the index the body was initialized and cached under, so
-        // index both the mark and the info off it
-        _MarkBodyChanged(envBodyIndex);
-        if (envBodyIndex < (int)_currentpinfo.size()) {
-            FCLKinBodyInfoPtr& pinfo = _currentpinfo.at(envBodyIndex);
-            if( !!pinfo ) {
-                pinfo->Reset();
-            }
+        FCLKinBodyInfoPtr& pinfo = GetInfo(*pbody);
+        if( !!pinfo ) {
+            pinfo->Reset();
         }
     }
     // even after DestroyEnvironment is called, users of this class still try to access _currentpinfo

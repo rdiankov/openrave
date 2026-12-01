@@ -224,6 +224,9 @@ bool FCLCollisionChecker::InitEnvironment()
 void FCLCollisionChecker::DestroyEnvironment()
 {
     RAVELOG_VERBOSE(str(boost::format("FCL User data destroying %s in env %d") % _userdatakey % GetEnv()->GetId()));
+    // the managers hold collision objects of the infos the space is about to reset, so rebuild them after re-init
+    _bodymanagers.clear();
+    _envmanagers.clear();
     _fclspace->DestroyEnvironment();
 }
 
