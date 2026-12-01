@@ -236,6 +236,9 @@ QtOSGViewer::~QtOSGViewer()
 
     _condUpdateModels.notify_all();
 
+    // The viewer can hold the last references to removed bodies, so release them all while the environment is locked (see _setBodiesPendingRelease).
+    EnvironmentLock lockenv(GetEnv()->GetMutex());
+
     // have to remove all the _userdatakey set on bodies in the env before we go
     FOREACH(itbody, _mapbodies) {
         if( itbody->first->GetUserData(_userdatakey) != itbody->second ) {
@@ -244,6 +247,8 @@ QtOSGViewer::~QtOSGViewer()
         itbody->first->RemoveUserData(_userdatakey);
     }
     _mapbodies.clear();
+    _vecPublishedBodyStates.clear();
+    _setBodiesPendingRelease.clear();
 }
 
 void QtOSGViewer::_InitGUI(bool bCreateStatusBar, bool bCreateMenu)
@@ -513,6 +518,8 @@ void QtOSGViewer::_UpdateViewerCallback()
 
 void QtOSGViewer::_Reset()
 {
+    // Clearing the items below can drop the last references to bodies, so hold the environment lock (see _setBodiesPendingRelease).
+    EnvironmentLock lockenv(GetEnv()->GetMutex());
     _Deselect();
     UpdateFromModel();
     _condUpdateModels.notify_all();
@@ -2152,15 +2159,6 @@ void QtOSGViewer::UpdateFromModel()
         }
     } redrawOnExit{_posgWidget, bSceneGraphModified, newdata};
 
-    {
-        std::lock_guard<std::mutex> lock(_mutexItems);
-        bSceneGraphModified |= !_listRemoveItems.empty();
-        FOREACH(it,_listRemoveItems) {
-            delete *it;
-        }
-        _listRemoveItems.clear();
-    }
-
     std::lock_guard<std::mutex> lock(_mutexUpdateModels);
     // Reused across updates so SyncPublishedBodies only copies the bodies that changed.
     // This keeps the published bodies alive until the next update, same as the environment's own published state does.
@@ -2176,6 +2174,28 @@ void QtOSGViewer::UpdateFromModel()
                 GetEnv()->UpdatePublishedBodies();
                 break;
             }
+        }
+    }
+
+    // Deleting items and syncing the published states drop references to bodies, which can be the last ones to a removed body.
+    // Destroying a body touches state shared with the environment, so while another thread may hold the environment lock,
+    // keep those bodies in _setBodiesPendingRelease until this thread holds the lock.
+    const bool bEnvironmentLocked = !!lockenv || !_bLockEnvironment; // when !_bLockEnvironment, _ForceUpdatePublishedBodies holds the lock for this thread
+    {
+        std::lock_guard<std::mutex> lockItems(_mutexItems);
+        bSceneGraphModified |= !_listRemoveItems.empty();
+        for (Item* pItem : _listRemoveItems) {
+            KinBodyItem* pKinBodyItem = dynamic_cast<KinBodyItem*>(pItem);
+            if( !bEnvironmentLocked && !!pKinBodyItem && !!pKinBodyItem->GetBody() ) {
+                _setBodiesPendingRelease.insert(pKinBodyItem->GetBody());
+            }
+            delete pItem;
+        }
+        _listRemoveItems.clear();
+    }
+    if( !bEnvironmentLocked ) {
+        for (const KinBody::BodyState& bodyState : vecbodies) {
+            _setBodiesPendingRelease.insert(bodyState.pbody);
         }
     }
 
@@ -2225,6 +2245,11 @@ void QtOSGViewer::UpdateFromModel()
                         if( !lockenv ) {
                             return; // couldn't acquire the lock, try next time. This prevents deadlock situations
                         }
+                    }
+
+                    // The body could have been removed while acquiring the lock, and an item must not be loaded from a removed body.
+                    if( GetEnv()->GetBodyFromEnvironmentBodyIndex(itbody->environmentid) != pbody ) {
+                        continue;
                     }
 
                     if( pbody->IsRobot() ) {
@@ -2291,6 +2316,11 @@ void QtOSGViewer::UpdateFromModel()
         else {
             ++it;
         }
+    }
+
+    // The lock could also have been acquired while creating items.
+    if( !!lockenv || !_bLockEnvironment ) {
+        _setBodiesPendingRelease.clear();
     }
 
     _bModelsUpdated = true;
