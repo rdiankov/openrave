@@ -253,15 +253,15 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
     // vbodies is FCLSpace::GetEnvBodies(), indexed by environment body index. The cursor is separate from
     // _nLastSyncRevision because Synchronize runs right after this on the same marks.
     const uint64_t currentSpaceRevision = _fclspace.GetCurrentRevision();
-    _fclspace.CollectBodyIndicesChangedAfter(_nLastEnsureBodiesRevision, _vecChangedBodyIndicesCache);
+    const std::vector<uint64_t>& vecBodyRevisions = _fclspace.GetBodyRevisions();
+    const int numBodyIndices = (int)std::min(vbodies.size(), vecBodyRevisions.size());
 
     // resize for direct lookup by body index. vbodies covers every index this loop can touch
     EnsureVectorSize(_vecCachedBodies, vbodies.size());
 
     // For each changed body, ensure that we have all necessary collision info
-    for (const int bodyIndex : _vecChangedBodyIndicesCache) {
-        if (bodyIndex < 1 || bodyIndex >= (int)vbodies.size()) {
-            // stale mark for an index the space no longer has a body at; nothing to add
+    for (int bodyIndex = 1; bodyIndex < numBodyIndices; ++bodyIndex) {
+        if (vecBodyRevisions[bodyIndex] <= _nLastEnsureBodiesRevision) {
             continue;
         }
         const KinBodyConstPtr& pbody = vbodies[bodyIndex];
@@ -377,9 +377,8 @@ void FCLCollisionManagerInstance::Synchronize() {
         } else {
             FCLSpace::FCLKinBodyInfoPtr pinfo = trackingCache.pwinfo.lock();
             const FCLSpace::FCLKinBodyInfoPtr& pnewinfo = _fclspace.GetInfo(trackingbody); // necessary in case pinfos were swapped!
-            // A null pnewinfo means the space stopped tracking the body while it is still in the environment,
-            // which is what DestroyEnvironment leaves behind. There is no active-DOF state left to refresh;
-            // the loop below drops the cache entry.
+            // a null pnewinfo means the space dropped the body's info (a geometry reload that threw); the loop
+            // below drops the cache entry
             // Also refresh when the tracked FCLKinBodyInfo object itself was swapped (e.g. a geometry-group
             // switch via SetBodyGeometryGroup): each per-group info has an independent nActiveDOFUpdateStamp
             // counter, so equal stamps across two different infos must not be read as "no active-DOF change".
@@ -465,18 +464,19 @@ void FCLCollisionManagerInstance::Synchronize() {
 
     FCLSpace::FCLKinBodyInfoPtr pinfo;
     KinBodyConstPtr pbody;
-    // Visit only the bodies FCLSpace recorded as changed since this manager last synchronized, rather
-    // than every cached body. The first call after construction or after Init*Manager passes 0, which
-    // returns every index FCLSpace has ever recorded, so nothing is missed on a cold cache.
+    // Visit only the bodies marked since this manager last synchronized. After Init*Manager the cursor is 0,
+    // which visits every body the space has ever marked.
     const uint64_t currentSpaceRevision = _fclspace.GetCurrentRevision();
-    _fclspace.CollectBodyIndicesChangedAfter(_nLastSyncRevision, _vecChangedBodyIndicesCache);
-    for (const int bodyIndexCached : _vecChangedBodyIndicesCache) {
-        if (bodyIndexCached < 1 || bodyIndexCached >= (int)_vecCachedBodies.size()) {
-            // safe to drop: slots past the end hold no collision objects, and whoever fills one later
-            // (EnsureBodies, InitBodyManager, the attached-bodies block below) reads the stamps at that moment
+    const std::vector<uint64_t>& vecBodyRevisions = _fclspace.GetBodyRevisions();
+    const int numBodyIndices = (int)std::min(_vecCachedBodies.size(), vecBodyRevisions.size());
+    for (int bodyIndexCached = 1; bodyIndexCached < numBodyIndices; ++bodyIndexCached) {
+        if (vecBodyRevisions[bodyIndexCached] <= _nLastSyncRevision) {
             continue;
         }
         KinBodyCache& cache = _vecCachedBodies[bodyIndexCached];
+        if (cache.vcolobjs.empty() && !cache.IsValid()) {
+            continue; // nothing cached, so nothing to update or unregister
+        }
         pbody = cache.pwbody.lock();
         if (!pbody || pbody->GetEnvironmentBodyIndex() == 0) {
             // should happen when parts are removed
@@ -499,9 +499,8 @@ void FCLCollisionManagerInstance::Synchronize() {
         pinfo = cache.pwinfo.lock();
         const FCLSpace::FCLKinBodyInfoPtr& pnewinfo = _fclspace.GetInfo(body); // necessary in case pinfos were swapped!
         if (!pnewinfo) {
-            // the space dropped this body (DestroyEnvironment), so the LinkInfos behind our objects are gone.
-            // a body manager only revisits attached bodies when their stamp changes, so it has to retry them;
-            // an environment manager re-adds the body in EnsureBodies once InitKinBody marks it again
+            // the space dropped this body's info (a geometry reload that threw), so the LinkInfos behind our
+            // objects are gone. EnsureBodies or the attached-body block re-adds it once the space marks it again
             if (!!ptrackingbody) {
                 _bRetryAttachedBodies = true;
             }

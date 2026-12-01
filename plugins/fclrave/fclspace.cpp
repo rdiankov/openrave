@@ -21,9 +21,6 @@ void FCLSpace::FCLKinBodyInfo::Reset()
         (*itlink)->Reset();
     }
     vlinks.resize(0);
-    // _activeDOFsCallback and _bodyAttachedCallback stay registered here, so clear the cached index to stop
-    // them marking whichever body now holds it. InitKinBody re-fills it right after calling Reset
-    nEnvBodyIndex = 0;
     _geometrycallback.reset();
     _geometrygroupcallback.reset();
     _linkenablecallback.reset();
@@ -191,9 +188,6 @@ FCLSpace::FCLKinBodyInfoPtr FCLSpace::InitKinBody(KinBodyConstPtr pbody, FCLKinB
     _MarkBodyChanged(pbody->GetEnvironmentBodyIndex());
     pinfo->Reset();
     pinfo->_pbody = boost::const_pointer_cast<KinBody>(pbody);
-    // restore the index Reset cleared before ReloadKinBodyLinks can throw, otherwise the callbacks that
-    // survive Reset would keep marking index 0 and managers would stop seeing this body change
-    pinfo->nEnvBodyIndex = pbody->GetEnvironmentBodyIndex();
     // make sure that synchronization do occur !
     pinfo->nLastStamp = pbody->GetUpdateStamp() - 1;
     pinfo->nLastLinkReloadStamp = pbody->GetUpdateStamp() - 1;
@@ -464,47 +458,18 @@ void FCLSpace::_MarkBodyChanged(int envBodyIndex)
         return;
     }
     EnsureVectorSize(_vecBodyRevisions, envBodyIndex + 1);
-    uint64_t& bodyRevision = _vecBodyRevisions.at(envBodyIndex);
-    if( bodyRevision == 0 ) {
-        ++_numCurrentChangedBodyEntries; // first time this body is recorded
-    }
-    bodyRevision = ++_nCurrentRevision;
-    // revisions only increase, so appending keeps _vecChangedBodyIndices sorted. The body's previous
-    // entry is left behind and skipped on read, which is cheaper than erasing from the middle.
-    _vecChangedBodyIndices.emplace_back(bodyRevision, envBodyIndex);
-
-    if( _vecChangedBodyIndices.size() > 2 * _numCurrentChangedBodyEntries + 16 ) {
-        _CompactChangedBodyIndices();
-    }
+    _vecBodyRevisions.at(envBodyIndex) = ++_nCurrentRevision;
 }
 
-void FCLSpace::_CompactChangedBodyIndices()
+void FCLSpace::_MarkInfoChanged(const FCLKinBodyInfo& info)
 {
-    // drop the superseded entries, keeping only each body's latest. Scanning in order preserves the
-    // sort, and dropping a superseded entry is safe because the entry that replaced it has a higher
-    // revision, so any cursor that would have seen the old one also sees the new one.
-    size_t writeIndex = 0;
-    for (size_t readIndex = 0; readIndex < _vecChangedBodyIndices.size(); ++readIndex) {
-        const std::pair<uint64_t, int>& entry = _vecChangedBodyIndices[readIndex];
-        if( _IsCurrentChangedBodyEntry(entry) ) {
-            _vecChangedBodyIndices[writeIndex++] = entry;
-        }
+    KinBodyPtr pbody = info._pbody.lock();
+    if( !pbody ) {
+        return;
     }
-    _vecChangedBodyIndices.resize(writeIndex);
-}
-
-void FCLSpace::CollectBodyIndicesChangedAfter(uint64_t sinceRevision, std::vector<int>& envBodyIndicesOut) const
-{
-    envBodyIndicesOut.resize(0);
-    const std::vector<std::pair<uint64_t, int> >::const_iterator itBegin = std::upper_bound(
-        _vecChangedBodyIndices.begin(), _vecChangedBodyIndices.end(), sinceRevision,
-        [](uint64_t revision, const std::pair<uint64_t, int>& entry) {
-        return revision < entry.first;
-    });
-    for (std::vector<std::pair<uint64_t, int> >::const_iterator it = itBegin; it != _vecChangedBodyIndices.end(); ++it) {
-        if( _IsCurrentChangedBodyEntry(*it) ) {
-            envBodyIndicesOut.push_back(it->second);
-        }
+    const int bodyIndex = pbody->GetEnvironmentBodyIndex();
+    if( 0 < bodyIndex && bodyIndex < (int)_currentpinfo.size() && _currentpinfo[bodyIndex].get() == &info ) {
+        _MarkBodyChanged(bodyIndex);
     }
 }
 
@@ -737,12 +702,8 @@ void FCLSpace::_Synchronize(FCLKinBodyInfo& info, const KinBody& body)
 {
     //KinBodyPtr pbody = info.GetBody();
     if( info.nLastStamp != body.GetUpdateStamp()) {
-        // mark before mutating: managers caching these collision objects have to revisit the body.
-        // read the index off the body, which is right here, rather than off info.nEnvBodyIndex
+        // mark before mutating: managers caching these collision objects have to revisit the body
         _MarkBodyChanged(body.GetEnvironmentBodyIndex());
-        // advance the stamp before the check below, so a body with a stale vlinks throws once rather than on
-        // every call: Synchronize() has no per-body try/catch, so a repeating throw would stop every body
-        // after this one in _vecInitializedBodies from ever synchronizing again
         info.nLastStamp = body.GetUpdateStamp();
         if( body.GetLinks().size() != info.vlinks.size() ) {
             throw OpenRAVE::OpenRAVEException(str(boost::format("env=%s, the current number of links in body '%s' are %d, and are not the same as the number cached links %d")%_penv->GetNameId()%body.GetName()%body.GetLinks().size()%info.vlinks.size()), OpenRAVE::ORE_InvalidState);

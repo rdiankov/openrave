@@ -2,11 +2,9 @@
 #ifndef OPENRAVE_FCL_SPACE
 #define OPENRAVE_FCL_SPACE
 
-#include <algorithm>
 #include <boost/shared_ptr.hpp>
 #include <map>
 #include <memory> // c++11
-#include <utility>
 #include <vector>
 
 namespace fclrave {
@@ -149,7 +147,6 @@ public:
         }
 
         KinBodyWeakPtr _pbody;
-        int nEnvBodyIndex = 0; ///< environment body index of _pbody, cached so change callbacks do not have to lock _pbody as well as the info
         int nLastStamp = 0; ///< KinBody::GetUpdateStamp() when last synchronized ("is transform up to date")
         int nLastLinkReloadStamp = 0; ///< KinBody::GetUpdateStamp() when we last ran ReloadKinBodyLinks
         int nLinkUpdateStamp = 0; ///< update stamp for link enable state (increases every time link enables change)
@@ -231,16 +228,15 @@ public:
     }
 
     /// \brief revision of this space, incremented every time a body's FCLKinBodyInfo changes.
-    /// Consumers record it after synchronizing and pass it to CollectBodyIndicesChangedAfter to revisit only
-    /// what changed. It tracks the info, not the KinBody: _Synchronize marks a body when it refreshes its info.
+    /// Consumers record it after synchronizing and revisit only the indices whose GetBodyRevisions entry is newer.
     inline uint64_t GetCurrentRevision() const {
         return _nCurrentRevision;
     }
 
-    /// \brief replaces envBodyIndicesOut with the environment body indices recorded after sinceRevision.
-    /// Passing 0 returns every index this space has ever recorded, which is a superset of the currently
-    /// initialized bodies: indices of removed bodies stay in the log so consumers can drop their caches.
-    void CollectBodyIndicesChangedAfter(uint64_t sinceRevision, std::vector<int>& envBodyIndicesOut) const;
+    /// \brief per environment body index, the revision at which that body last changed. 0 means never.
+    inline const std::vector<uint64_t>& GetBodyRevisions() const {
+        return _vecBodyRevisions;
+    }
 
     inline CollisionObjectPtr GetLinkBV(const KinBody::Link &link) {
         return GetLinkBV(*link.GetParent(), link.GetIndex());
@@ -303,13 +299,9 @@ private:
     /// \brief record that the body at envBodyIndex changed, so cached consumers re-synchronize it
     void _MarkBodyChanged(int envBodyIndex);
 
-    /// \brief true if this entry is the body's latest, rather than one superseded by a later mark
-    inline bool _IsCurrentChangedBodyEntry(const std::pair<uint64_t, int>& entry) const {
-        return entry.second < (int)_vecBodyRevisions.size() && _vecBodyRevisions[entry.second] == entry.first;
-    }
-
-    /// \brief drop superseded entries from _vecChangedBodyIndices, keeping it sorted
-    void _CompactChangedBodyIndices();
+    /// \brief marks the body of info, but only while info is its current one: the callbacks of the other
+    /// infos of a body stay registered, and swapping one in marks the body anyway
+    void _MarkInfoChanged(const FCLKinBodyInfo& info);
 
     /// \brief controls whether the kinbody info is removed during the destructor
     class FCLKinBodyInfoRemover
@@ -340,7 +332,7 @@ private:
         FCLKinBodyInfoPtr pinfo = _pinfo.lock();
         if( !!pinfo ) {
             pinfo->nLinkUpdateStamp++;
-            _MarkBodyChanged(pinfo->nEnvBodyIndex);
+            _MarkInfoChanged(*pinfo);
         }
     }
 
@@ -348,7 +340,7 @@ private:
         FCLKinBodyInfoPtr pinfo = _pinfo.lock();
         if( !!pinfo ) {
             pinfo->nActiveDOFUpdateStamp++;
-            _MarkBodyChanged(pinfo->nEnvBodyIndex);
+            _MarkInfoChanged(*pinfo);
         }
     }
 
@@ -356,7 +348,7 @@ private:
         FCLKinBodyInfoPtr pinfo = _pinfo.lock();
         if( !!pinfo ) {
             pinfo->nAttachedBodiesUpdateStamp++;
-            _MarkBodyChanged(pinfo->nEnvBodyIndex);
+            _MarkInfoChanged(*pinfo);
         }
     }
 
@@ -377,8 +369,6 @@ private:
 
     uint64_t _nCurrentRevision = 0; ///< incremented every time any tracked body changes
     std::vector<uint64_t> _vecBodyRevisions; ///< per environment body index, revision at which that body last changed. 0 means it has never been recorded
-    std::vector<std::pair<uint64_t, int> > _vecChangedBodyIndices; ///< (revision, environment body index) sorted by revision, including superseded entries, which _IsCurrentChangedBodyEntry skips
-    size_t _numCurrentChangedBodyEntries = 0; ///< number of bodies recorded at least once, i.e. how many entries of _vecChangedBodyIndices are not superseded
 
     bool _bIsSelfCollisionChecker; // Currently not used
 };
