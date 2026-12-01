@@ -109,6 +109,14 @@ jobs:
         ninja -j4
         sudo ninja install
         cd ..
+    - name: qtosgrave removed body test
+      timeout-minutes: 5
+      run: |
+        set -e
+        sudo apt-get -y install xvfb
+        cd build
+        ninja test_qtosgrave_removedbody
+        xvfb-run -a ./plugins/qtosgrave/test_qtosgrave_removedbody 10
     - name: Basic Test
       # setup-python does not look at /usr/local/lib
       # todo: check other tests
