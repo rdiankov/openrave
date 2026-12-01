@@ -139,9 +139,7 @@ void FCLCollisionManagerInstance::InitBodyManager(KinBodyConstPtr pbody, bool bT
     for (KinBodyCache& bodyCache : _vecCachedBodies) {
         bodyCache.Invalidate();
     }
-    _nLastSyncRevision = 0; // every cache entry was just invalidated, so the next Synchronize has to revisit all bodies
-    _nLastEnsureBodiesRevision = 0; // likewise for the next EnsureBodies
-    _bRetryAttachedBodies = false;
+    _ResetChangeCursors();
     const EnvironmentBase& env = *pbody->GetEnv();
     int maxBodyIndex = env.GetMaxEnvironmentBodyIndex();
     EnsureVectorSize(_vecCachedBodies, maxBodyIndex + 1);
@@ -157,9 +155,8 @@ void FCLCollisionManagerInstance::InitBodyManager(KinBodyConstPtr pbody, bool bT
         const KinBody& attachedBody = *pAttachedBody;
         const FCLSpace::FCLKinBodyInfoPtr& pinfo = _fclspace.GetInfo(attachedBody);
         if (!pinfo) {
-            // don't init something that isn't initialized in this checker. Come back on the next Synchronize,
-            // since nothing else revisits the attached bodies until nAttachedBodiesUpdateStamp changes
-            _bRetryAttachedBodies = true;
+            // don't init something that isn't initialized in this checker. Synchronize adds it once the space marks it
+            _vecSkippedAttachedBodyIndices.push_back(envBodyIndex);
             RAVELOG_VERBOSE_FORMAT(
                 "body %s has attached body %s which is not initialized in this checker, ignoring for now", pbody->GetName() % attachedBody.GetName());
             continue;
@@ -232,8 +229,7 @@ void FCLCollisionManagerInstance::InitEnvironment(const std::vector<int8_t>& exc
     for (KinBodyCache& bodyCache : _vecCachedBodies) {
         bodyCache.Invalidate();
     }
-    _nLastSyncRevision = 0; // every cache entry was just invalidated, so the next Synchronize has to revisit all bodies
-    _nLastEnsureBodiesRevision = 0; // likewise for the next EnsureBodies
+    _ResetChangeCursors();
 
     _vecExcludeBodyIndices = excludedEnvBodyIndices;
     pmanager->setup();
@@ -258,6 +254,7 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
 
     // resize for direct lookup by body index. vbodies covers every index this loop can touch
     EnsureVectorSize(_vecCachedBodies, vbodies.size());
+    FilledBodyCachesInvalidator filledBodyCachesInvalidator(*this);
 
     // For each changed body, ensure that we have all necessary collision info
     for (int bodyIndex = 1; bodyIndex < numBodyIndices; ++bodyIndex) {
@@ -302,6 +299,7 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
         _AddBody(body, pinfo, _ensureBodiesCollisionObjectsCache, _linkEnableStatesBitmasks, false);
         existingCache.SetBodyData(pbody, pinfo, _linkEnableStatesBitmasks);
         existingCache.vcolobjs.swap(_ensureBodiesCollisionObjectsCache);
+        _vecFilledBodyIndicesCache.push_back(bodyIndex);
     }
 
     if (_tmpSortedBuffer.size() > 0) {
@@ -310,6 +308,7 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
 #endif
         pmanager->registerObjects(_tmpSortedBuffer); // bulk update
     }
+    filledBodyCachesInvalidator.Disarm();
 
     // Clear our cached collision body vector to ensure we don't prolong the lifetime of any collision objects
     _ensureBodiesCollisionObjectsCache.clear();
@@ -502,7 +501,7 @@ void FCLCollisionManagerInstance::Synchronize() {
             // the space dropped this body's info (a geometry reload that threw), so the LinkInfos behind our
             // objects are gone. EnsureBodies or the attached-body block re-adds it once the space marks it again
             if (!!ptrackingbody) {
-                _bRetryAttachedBodies = true;
+                _vecSkippedAttachedBodyIndices.push_back(bodyIndexCached);
             }
             RAVELOG_VERBOSE_FORMAT(
                 "env=%s, %u body %s is no longer tracked by the fcl space, dropping its cached collision objects",
@@ -733,17 +732,16 @@ void FCLCollisionManagerInstance::Synchronize() {
             //  bodies changed!
             if (!!ptrackingbody) {
                 bAttachedBodiesChanged = true;
+                _bRetryAttachedBodies = true; // the stamp is consumed below, so a throw before the attached-body block must not lose it
             }
 
             cache.nAttachedBodiesUpdateStamp = kinBodyInfo.nAttachedBodiesUpdateStamp;
         }
     }
-    if ((bAttachedBodiesChanged || _bRetryAttachedBodies) && !!ptrackingbody) {
-        // latch the retry for the whole block: cache.nAttachedBodiesUpdateStamp was already advanced in the
-        // loop above, so if _AddBody throws part way through, nothing else would bring the rest of the
-        // attached bodies back and they would stay out of the manager
-        _bRetryAttachedBodies = true;
-        bool bSkippedUninitializedAttachedBody = false;
+    if (!!ptrackingbody && (bAttachedBodiesChanged || _bRetryAttachedBodies || _IsSkippedAttachedBodyMarked(vecBodyRevisions))) {
+        _bRetryAttachedBodies = true; // stays set if anything below throws
+        _vecSkippedAttachedBodyIndices.resize(0);
+        FilledBodyCachesInvalidator filledBodyCachesInvalidator(*this);
         // since tracking have to update all the bodies
         std::vector<KinBodyPtr>& vecAttachedEnvBodies = _vecAttachedEnvBodiesCache;
         std::vector<int>& vecAttachedEnvBodyIndices = _vecAttachedEnvBodyIndicesCache;
@@ -770,9 +768,8 @@ void FCLCollisionManagerInstance::Synchronize() {
 
             const FCLSpace::FCLKinBodyInfoPtr& pInfo = _fclspace.GetInfo(attached);
             if (!pInfo) {
-                // not initialized in this checker, same as the skip in InitBodyManager. Come back on the next
-                // Synchronize, since nAttachedBodiesUpdateStamp was already consumed and will not change again
-                bSkippedUninitializedAttachedBody = true;
+                // not initialized in this checker, same as the skip in InitBodyManager
+                _vecSkippedAttachedBodyIndices.push_back(attachedBodyIndex);
                 RAVELOG_VERBOSE_FORMAT(
                     "env=%s, attached body %s is not initialized in this checker, ignoring for now",
                     attached.GetEnv()->GetNameId() % attached.GetName());
@@ -784,6 +781,7 @@ void FCLCollisionManagerInstance::Synchronize() {
             // RAVELOG_VERBOSE_FORMAT("env=%d, %x (self=%d) %u adding body %s (%d)",
             // cache.GetEnv()->GetId()%this%_fclspace.IsSelfCollisionChecker()%_lastSyncTimeStamp%cache.GetName()%attachedBodyIndex);
             cache.SetBodyData(pattached, pInfo, _linkEnableStatesBitmasks);
+            _vecFilledBodyIndicesCache.push_back(attachedBodyIndex);
             // cache.vcolobjs.swap(vcolobjs);
             //                     else {
             //                         RAVELOG_VERBOSE_FORMAT("env=%d %x could not add attached body %s for tracking body %s",
@@ -817,9 +815,15 @@ void FCLCollisionManagerInstance::Synchronize() {
                 _UnregisterCachedCollisionObjects(cache);
             }
         }
-        // the block finished, so keep retrying only if it skipped an attached body the space had not
-        // initialized yet
-        _bRetryAttachedBodies = bSkippedUninitializedAttachedBody;
+        if (_tmpSortedBuffer.size() > 0) {
+#ifdef FCLRAVE_DEBUG_COLLISION_OBJECTS
+            SaveCollisionObjectDebugInfos();
+#endif
+            pmanager->registerObjects(_tmpSortedBuffer); // bulk update
+            _tmpSortedBuffer.resize(0);
+        }
+        filledBodyCachesInvalidator.Disarm();
+        _bRetryAttachedBodies = false;
     }
     if (_tmpSortedBuffer.size() > 0) {
 #ifdef FCLRAVE_DEBUG_COLLISION_OBJECTS
@@ -883,6 +887,34 @@ void FCLCollisionManagerInstance::_UnregisterCachedCollisionObjects(KinBodyCache
     }
     cache.vcolobjs.resize(0); // has to happen before Invalidate, which warns on a non-empty vcolobjs
     cache.Invalidate();
+}
+
+void FCLCollisionManagerInstance::_ResetChangeCursors() {
+    _nLastSyncRevision = 0;
+    _nLastEnsureBodiesRevision = 0;
+    _bRetryAttachedBodies = false;
+    _vecSkippedAttachedBodyIndices.resize(0);
+}
+
+bool FCLCollisionManagerInstance::_IsSkippedAttachedBodyMarked(const std::vector<uint64_t>& vecBodyRevisions) const {
+    for (int bodyIndex : _vecSkippedAttachedBodyIndices) {
+        if (bodyIndex < (int)vecBodyRevisions.size() && vecBodyRevisions[bodyIndex] > _nLastSyncRevision) {
+            return true;
+        }
+    }
+    return false;
+}
+
+FCLCollisionManagerInstance::FilledBodyCachesInvalidator::~FilledBodyCachesInvalidator() {
+    if (!_bIsArmed) {
+        return;
+    }
+    for (int bodyIndex : _manager._vecFilledBodyIndicesCache) {
+        KinBodyCache& cache = _manager._vecCachedBodies[bodyIndex];
+        cache.vcolobjs.resize(0);
+        cache.Invalidate();
+    }
+    _manager._tmpSortedBuffer.resize(0);
 }
 
 void FCLCollisionManagerInstance::_UpdateActiveLinks(const RobotBase& robot) {
