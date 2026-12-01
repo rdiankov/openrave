@@ -3,10 +3,52 @@
 ChangeLog
 #########
 
-Version 0.174.8
+Version 0.176.4
 ===============
 
 - ``ExtractInfoOptions`` gets skip bits next to ``EIO_SkipDOFValues``: ``EIO_SkipLinkInfos``, ``EIO_SkipJointInfos``, ``EIO_SkipGrabbedInfos``, ``EIO_SkipReadableInterfaces``, ``EIO_SkipRobotStructureInfos`` (manipulators, attached sensors, connected bodies, gripper infos) and ``EIO_SkipAssociatedFileEntries``. Any of them marks the extracted info partial; the body's identity and transform are always extracted, and the body moves to its zero pose only when link or joint infos are kept. ``EIO_Everything`` and ``EIO_SkipDOFValues`` behave as before. In Python the bits combine with ``|`` and an int converts to ``ExtractInfoOptions``.
+
+Version 0.176.3
+===============
+
+- ``RobotBase::Clone`` copies the infos of each connected body instead of sharing them with the original robot.
+
+Version 0.176.2
+===============
+
+- openravepy: ``env.Lock(timeout)`` releases the GIL while waiting for the environment after spinning up to 2ms with the GIL, same as ``env.Lock()``. Previously it kept the GIL, so a thread holding the environment and needing the GIL could not release it until the timeout, and other Python threads were blocked meanwhile.
+
+Version 0.176.1
+===============
+
+- Speed up ``KinBody::Release`` and removing a grabbed body from the environment when the grabber holds many bodies. The grab is looked up by environment body index instead of scanning all grabs, and the grabber's attached body list is searched without locking every entry.
+
+Version 0.176.0
+===============
+
+- Add ``doesContainerBaseProvideSupport`` to cage geometry info (default true). When false, the cage base does not support placed objects and only the inner obstacles do, e.g. for sawhorse containers.
+
+Version 0.175.2
+===============
+
+- qtosgrave: render frames on demand at the display refresh instead of continuously on a 10ms timer. A redraw is requested when bodies, figures, the camera, the viewport or the UI change, and while camera animations play.
+- qtosgrave: skip re-applying link transforms for bodies whose state did not change, avoiding dirtying bounds up to the scene root every update.
+- qtosgrave: reuse the published body state buffers across updates, and only apply the viewport when the widget size changes.
+
+Version 0.175.1
+===============
+
+- qtosgrave: bake each geometry's offset in its link into its vertices instead of keeping a MatrixTransform per geometry, and share identical state sets across geometries. This roughly halves the matrix transforms and cuts the state graphs that cull has to process every frame.
+
+Version 0.175.0
+===============
+
+- Add EnvironmentBase::SyncPublishedBodies, which updates a caller-owned copy of the published bodies and only copies the states whose body or update stamp changed since the previous call. GetPublishedBodies is unchanged and still copies every state.
+
+Version 0.174.8
+===============
+
+- Stepping the simulation no longer re-applies the pose of grabbed bodies that did not move. Previously every simulation step incremented the update stamp of every grabbed body (and its own grabbed bodies), so anything tracking update stamps treated them as changed on every step.
 
 Version 0.174.7
 ===============

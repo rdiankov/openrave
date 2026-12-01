@@ -1478,7 +1478,8 @@ void KinBody::SetDOFTorqueLimits(const std::vector<dReal>& v)
 
 void KinBody::SimulationStep(dReal fElapsedTime)
 {
-    _UpdateGrabbedBodies();
+    // Called on every simulation step, usually with nothing moved, so do not touch grabbed bodies that are already in place.
+    _UpdateGrabbedBodies(/*bSkipUnchanged*/ true);
 }
 
 void KinBody::SubtractDOFValues(std::vector<dReal>& q1, const std::vector<dReal>& q2, const std::vector<int>& dofindices) const
@@ -5628,8 +5629,11 @@ void KinBody::_AttachBody(KinBodyPtr pbody)
 bool KinBody::_RemoveAttachedBody(KinBody &body)
 {
     int numremoved = 0;
-    FOREACH(it,_listAttachedBodies) {
-        if( it->lock().get() == &body ) {
+    // Grabbers can have thousands of attached bodies, so compare control blocks instead of locking every entry.
+    // Locking costs two atomic operations per entry, which dominates bulk removal of grabbed bodies.
+    const boost::weak_ptr<InterfaceBase> pWeakBody = body.weak_from_this();
+    FOREACH(it, _listAttachedBodies) {
+        if (!it->owner_before(pWeakBody) && !pWeakBody.owner_before(*it)) { // same as it->lock().get() == &body, but without locking
             _listAttachedBodies.erase(it);
             numremoved++;
             break;

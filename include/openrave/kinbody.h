@@ -394,6 +394,7 @@ public:
                    && _vPositiveCropContainerMargins == other._vPositiveCropContainerMargins
                    && _vNegativeCropContainerEmptyMargins == other._vNegativeCropContainerEmptyMargins
                    && _vPositiveCropContainerEmptyMargins == other._vPositiveCropContainerEmptyMargins
+                   && _bDoesContainerBaseProvideSupport == other._bDoesContainerBaseProvideSupport
                    && _friction == other._friction;
         }
         bool operator!=(const GeometryInfo& other) const {
@@ -589,6 +590,7 @@ public:
         Vector _vPositiveCropContainerMargins = Vector(0,0,0); ///< The positive crop margins component
         Vector _vNegativeCropContainerEmptyMargins = Vector(0,0,0); ///< The negative crop empty margins component
         Vector _vPositiveCropContainerEmptyMargins = Vector(0,0,0); ///< The positive crop empty margins component
+        bool _bDoesContainerBaseProvideSupport = true; ///< used by GT_Cage. if false, the container base does not support placed objects (e.g. sawhorse), only inner obstacles do
 
         struct CalibrationBoardParameters///< used by GT_CalibrationBoard
         {
@@ -826,6 +828,9 @@ public:
         }
         inline const Vector& GetPositiveCropContainerEmptyMargins() const {
             return _info._vPositiveCropContainerEmptyMargins;
+        }
+        inline bool DoesContainerBaseProvideSupport() const {
+            return _info._bDoesContainerBaseProvideSupport;
         }
         inline int GetNumberOfAxialSlices() const {
             return _info._vAxialSlices.size();
@@ -3761,7 +3766,8 @@ protected:
     /// \brief Update transforms and velocities of the grabbed bodies
     ///
     /// Does nothing while _bSuppressLinkTransformPropagation is set.
-    void _UpdateGrabbedBodies();
+    /// \param bSkipUnchanged if true, do not set grabbed bodies that are already at the transform and velocity they would be set to, so their update stamps do not change. Used for the periodic update in SimulationStep.
+    void _UpdateGrabbedBodies(bool bSkipUnchanged=false);
 
     /// \brief removes grabbed body. cleans links from the grabbed body in _listNonCollidingLinksWhenGrabbed of other grabbed bodies.
     MapGrabbedByEnvironmentIndex::iterator _RemoveGrabbedBody(MapGrabbedByEnvironmentIndex::iterator itGrabbed);
