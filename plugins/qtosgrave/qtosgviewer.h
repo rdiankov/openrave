@@ -322,6 +322,11 @@ public:
     virtual void _UpdateEnvironment();
     virtual bool _ForceUpdatePublishedBodies();
 
+    /// \brief drops the bodies held across SyncPublishedBodies, deferring any no longer published until the environment is locked.
+    ///
+    /// Assumes _mutexUpdateModels is locked.
+    void _ReleasePreviouslyPublishedBodies(bool bEnvironmentLocked);
+
     /// \brief Reset update from model
     virtual void _Reset();
 
@@ -458,6 +463,13 @@ public:
 
     /// Reused across UpdateFromModel calls so that only changed body states are copied. Protected by _mutexUpdateModels
     std::vector<KinBody::BodyState> _vecPublishedBodyStates;
+
+    /// Bodies held by _vecPublishedBodyStates before the latest SyncPublishedBodies, kept so that the sync never drops the last reference. Protected by _mutexUpdateModels
+    std::vector<KinBodyPtr> _vecPreviouslyPublishedBodies;
+
+    /// Bodies removed from the environment that the viewer holds the last reference to.
+    /// Destroying a body modifies state shared with the environment, so these are only released while the environment is locked. Protected by _mutexUpdateModels
+    std::vector<KinBodyPtr> _vecBodiesPendingRelease;
 
     ViewGeometry _viewGeometryMode; ///< the visualization mode of the geometries
 

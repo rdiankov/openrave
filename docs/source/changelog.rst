@@ -3,6 +3,11 @@
 ChangeLog
 #########
 
+Version 0.176.4
+===============
+
+- qtosgrave: fix a crash when a body is removed while the viewer is updating. The viewer no longer creates a render item for a body removed while it waited for the environment lock, and it only releases its last references to removed bodies while the environment is locked, so they are not destroyed concurrently with the environment.
+
 Version 0.176.3
 ===============
 

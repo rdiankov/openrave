@@ -16,6 +16,7 @@
 
 #include <boost/lexical_cast.hpp>
 #include <iostream>
+#include <unordered_set>
 
 #include <osg/ArgumentParser>
 #include "osgviewerwidget.h"
@@ -2152,19 +2153,25 @@ void QtOSGViewer::UpdateFromModel()
         }
     } redrawOnExit{_posgWidget, bSceneGraphModified, newdata};
 
-    {
-        std::lock_guard<std::mutex> lock(_mutexItems);
-        bSceneGraphModified |= !_listRemoveItems.empty();
-        FOREACH(it,_listRemoveItems) {
-            delete *it;
-        }
-        _listRemoveItems.clear();
-    }
-
     std::lock_guard<std::mutex> lock(_mutexUpdateModels);
     // Reused across updates so SyncPublishedBodies only copies the bodies that changed.
     // This keeps the published bodies alive until the next update, same as the environment's own published state does.
     vector<KinBody::BodyState>& vecbodies = _vecPublishedBodyStates;
+
+    {
+        std::lock_guard<std::mutex> lockItems(_mutexItems);
+        bSceneGraphModified |= !_listRemoveItems.empty();
+        FOREACH(it,_listRemoveItems) {
+            // A body item can hold the last reference to a body that was removed from the environment.
+            // Destroying a body modifies state shared with the environment, so defer it until the environment is locked.
+            KinBodyItem* pKinBodyItem = dynamic_cast<KinBodyItem*>(*it);
+            if( !!pKinBodyItem && !!pKinBodyItem->GetBody() ) {
+                _vecBodiesPendingRelease.push_back(pKinBodyItem->GetBody());
+            }
+            delete *it;
+        }
+        _listRemoveItems.clear();
+    }
 
     EnvironmentLock lockenv(GetEnv()->GetMutex(), OpenRAVE::defer_lock_t());
 
@@ -2179,13 +2186,25 @@ void QtOSGViewer::UpdateFromModel()
         }
     }
 
+    // SyncPublishedBodies drops the references to bodies that are no longer published, which can be the last ones.
+    // Hold on to them across the sync so that they are only released while the environment is locked.
+    _vecPreviouslyPublishedBodies.clear();
+    for (const KinBody::BodyState& bodyState : vecbodies) {
+        _vecPreviouslyPublishedBodies.push_back(bodyState.pbody);
+    }
+
     try {
         GetEnv()->SyncPublishedBodies(vecbodies,100000); // 0.1s
     }
     catch(const std::exception& ex) {
+        // The published states were not modified, so they still hold every previously published body.
+        _vecPreviouslyPublishedBodies.clear();
         RAVELOG_WARN("timeout of SyncPublishedBodies\n");
         return;
     }
+    // When _bLockEnvironment is false, the thread in _ForceUpdatePublishedBodies holds the environment lock while waiting for this update.
+    _ReleasePreviouslyPublishedBodies(/* bEnvironmentLocked */ !!lockenv || !_bLockEnvironment);
+
     FOREACH(it, _mapbodies) {
         it->second->SetUserData(0);
     }
@@ -2225,6 +2244,11 @@ void QtOSGViewer::UpdateFromModel()
                         if( !lockenv ) {
                             return; // couldn't acquire the lock, try next time. This prevents deadlock situations
                         }
+                    }
+
+                    // The body could have been removed while acquiring the lock, and an item must not be loaded from a removed body.
+                    if( GetEnv()->GetBodyFromEnvironmentBodyIndex(itbody->environmentid) != pbody ) {
+                        continue;
                     }
 
                     if( pbody->IsRobot() ) {
@@ -2293,6 +2317,11 @@ void QtOSGViewer::UpdateFromModel()
         }
     }
 
+    // The lock may have been acquired while creating items, so this can be the first chance to release removed bodies.
+    if( !!lockenv || !_bLockEnvironment ) {
+        _vecBodiesPendingRelease.clear();
+    }
+
     _bModelsUpdated = true;
     _condUpdateModels.notify_all();
 
@@ -2311,6 +2340,36 @@ void QtOSGViewer::UpdateFromModel()
             _FillObjectTree(_qobjectTree);
         }
     }
+}
+
+void QtOSGViewer::_ReleasePreviouslyPublishedBodies(bool bEnvironmentLocked)
+{
+    if( bEnvironmentLocked ) {
+        _vecPreviouslyPublishedBodies.clear();
+        _vecBodiesPendingRelease.clear();
+        return;
+    }
+
+    // Bodies that are still published are referenced by the published states, so dropping them here cannot destroy them.
+    // In the common case nothing was added or removed, and every slot still holds the same body.
+    bool bPublishedBodiesChanged = _vecPreviouslyPublishedBodies.size() != _vecPublishedBodyStates.size();
+    for (size_t ibody = 0; !bPublishedBodiesChanged && ibody < _vecPreviouslyPublishedBodies.size(); ++ibody) {
+        bPublishedBodiesChanged = _vecPreviouslyPublishedBodies[ibody] != _vecPublishedBodyStates[ibody].pbody;
+    }
+    if( bPublishedBodiesChanged ) {
+        // Published bodies can shift slots when a lower indexed body is removed, so look each one up by pointer.
+        std::unordered_set<const KinBody*> setPublishedBodies;
+        setPublishedBodies.reserve(_vecPublishedBodyStates.size());
+        for (const KinBody::BodyState& bodyState : _vecPublishedBodyStates) {
+            setPublishedBodies.insert(bodyState.pbody.get());
+        }
+        for (KinBodyPtr& pPreviouslyPublishedBody : _vecPreviouslyPublishedBodies) {
+            if( !!pPreviouslyPublishedBody && setPublishedBodies.count(pPreviouslyPublishedBody.get()) == 0 ) {
+                _vecBodiesPendingRelease.push_back(std::move(pPreviouslyPublishedBody));
+            }
+        }
+    }
+    _vecPreviouslyPublishedBodies.clear();
 }
 
 boost::shared_ptr<EnvironmentLock> QtOSGViewer::LockEnvironment(uint64_t timeout,bool bUpdateEnvironment)
