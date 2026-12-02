@@ -213,6 +213,12 @@ protected:
     /// \brief Calculate per-face normals from face vertices.
     //osg::ref_ptr<osg::Vec3Array> _GenerateNormals(const TriMesh&);
 
+    /// \brief returns true if the body is still in the environment at the index the item was created with.
+    ///
+    /// A removed body belongs to whoever removed it, and can be modified or destroyed without the environment lock.
+    /// Assumes the environment lock is held, so the body cannot be removed while the caller reads it.
+    bool _IsBodyInEnvironment() const;
+
     virtual void _HandleGeometryChangedCallback();
     virtual void _HandleDrawChangedCallback();
 

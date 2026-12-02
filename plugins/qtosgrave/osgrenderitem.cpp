@@ -817,6 +817,11 @@ void KinBodyItem::_PrintNodeFeatures(OSGNodePtr node)
 //    return normals;
 //}
 
+bool KinBodyItem::_IsBodyInEnvironment() const
+{
+    return !!_pbody && _pbody->GetEnv()->GetBodyFromEnvironmentBodyIndex(_environmentid) == _pbody;
+}
+
 void KinBodyItem::_HandleGeometryChangedCallback()
 {
     _bReload = true;
@@ -858,7 +863,8 @@ bool KinBodyItem::UpdateFromOSG()
     }
 
     boost::shared_ptr<EnvironmentLock> lockenv = LockEnvironmentWithTimeout(_pbody->GetEnv(), 50000);
-    if( !!lockenv ) {
+    // A removed body belongs to whoever removed it, so the viewer must not write to it.
+    if( !!lockenv && _IsBodyInEnvironment() ) {
         _pbody->SetLinkTransformations(vtrans,_vjointvalues);
         _pbody->GetLinkTransformations(_vtrans,_vjointvalues);
     }
@@ -894,21 +900,21 @@ bool KinBodyItem::UpdateFromModel()
         if( !lockenv ) {
             return false;
         }
+
+        // Check before reading anything from the body, since a removed body can be modified or destroyed by its owner without the environment lock.
+        if( !_IsBodyInEnvironment() ) {
+            _pbody.reset();
+            return false;
+        }
+
         if( _bReload || _bDrawStateChanged ) {
             Load();
         }
         else {
             _osgdata->setName(_pbody->GetName());
         }
-
-        // make sure the body is still present!
-        if( _pbody->GetEnv()->GetBodyFromEnvironmentBodyIndex(_environmentid) == _pbody ) {
-            _pbody->GetLinkTransformations(_vtrans, _vjointvalues);
-            _pbody->GetDOFValues(vjointvalues);
-        }
-        else {
-            _pbody.reset();
-        }
+        _pbody->GetLinkTransformations(_vtrans, _vjointvalues);
+        _pbody->GetDOFValues(vjointvalues);
     }
 
     return UpdateFromModel(vjointvalues,vtrans);
@@ -925,6 +931,12 @@ bool KinBodyItem::UpdateFromModel(const vector<dReal>& vjointvalues, const vecto
     if( _bReload || _bDrawStateChanged ) {
         EnvironmentLock lockenv(_pbody->GetEnv()->GetMutex());
         if( !!lockenv ) {
+            // The published state this update came from can be stale and still list a removed body.
+            // Its owner can modify or destroy a removed body without the environment lock, so it must not be loaded.
+            // The item is dropped once the published state catches up.
+            if( !_IsBodyInEnvironment() ) {
+                return false;
+            }
             if( _bReload || _bDrawStateChanged ) {
                 Load();
                 _bSceneGraphModified = true;
@@ -1009,7 +1021,8 @@ void KinBodyItem::SetCropContainerMarginsVisible(const std::string& linkName, co
             _visibleCropContainerMargins.erase(linkGeometryNames);
             _cropContainerMarginsLabel = nullptr;
         }
-        Load();
+        // Reloading reads the body, so defer it to the next update, which holds the environment lock and checks the body is still present.
+        _bDrawStateChanged = true;
     }
     else if (cropContainerMarginsType == "cropContainerEmptyMargins") {
         if (visible) {
@@ -1018,7 +1031,7 @@ void KinBodyItem::SetCropContainerMarginsVisible(const std::string& linkName, co
             _visibleCropContainerEmptyMargins.erase(linkGeometryNames);
             _cropContainerEmptyMarginsLabel = nullptr;
         }
-        Load();
+        _bDrawStateChanged = true;
     }
 }
 

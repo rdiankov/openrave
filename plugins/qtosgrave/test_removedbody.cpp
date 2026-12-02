@@ -6,6 +6,9 @@
 // its own reference, so the viewer holds the last ones. A probe stored as user data on the body
 // checks, while the body is being destroyed, whether some other thread holds the environment lock.
 //
+// A second scenario removes a drawn body and keeps modifying and destroying it without the lock, while the published
+// bodies still list it, and checks that the viewer does not crash by reloading the removed body.
+//
 // Needs a display, run with: xvfb-run -a ./test_qtosgrave_removedbody
 // Exits with 0 when every body was destroyed safely, 1 otherwise.
 
@@ -43,7 +46,7 @@ private:
     EnvironmentMutex& _mutex;
 };
 
-void RunScenario(EnvironmentBasePtr penv, ViewerBasePtr pviewer, int numIterations)
+void RunScenario(EnvironmentBasePtr penv, int numIterations)
 {
     const std::chrono::milliseconds viewerUpdateWait(300);
     for(int iteration = 0; iteration < numIterations; ++iteration) {
@@ -71,6 +74,69 @@ void RunScenario(EnvironmentBasePtr penv, ViewerBasePtr pviewer, int numIteratio
         // Give the viewer a chance to lock the environment and release whatever it deferred.
         std::this_thread::sleep_for(viewerUpdateWait);
     }
+}
+
+/// Holds the environment lock almost all the time, with short gaps, like the threads of a busy simulation.
+/// The viewer then mostly fails to refresh the published bodies, so they keep listing removed bodies,
+/// while its blocking locks still get through in the gaps.
+void RunBusyLocker(EnvironmentBasePtr penv, const std::atomic<bool>& bStop)
+{
+    while( !bStop ) {
+        {
+            EnvironmentLock lock(penv->GetMutex());
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+}
+
+/// Removes a drawn body, then modifies and destroys it without the environment lock, which is allowed since it is no longer in the environment.
+/// Each draw change makes the viewer reload the item, and the viewer must not read the removed body while doing so.
+void RunReloadRemovedBodyScenario(EnvironmentBasePtr penv, int numIterations)
+{
+    const std::chrono::milliseconds viewerUpdateWait(300);
+    const std::vector<AABB> vaabbs(1, AABB(Vector(0, 0, 0), Vector(0.1, 0.1, 0.1)));
+    for(int iteration = 0; iteration < numIterations; ++iteration) {
+        KinBodyPtr pbody = RaveCreateKinBody(penv, "");
+        {
+            EnvironmentLock lock(penv->GetMutex());
+            pbody->InitFromBoxes(vaabbs, true);
+            pbody->SetName("reloadbox" + std::to_string(iteration));
+            penv->Add(pbody, IAM_AllowRenaming);
+            penv->UpdatePublishedBodies();
+        }
+        // Let the viewer publish the body and create its render item.
+        std::this_thread::sleep_for(viewerUpdateWait);
+
+        std::atomic<bool> bStopLocker(false);
+        std::thread locker(RunBusyLocker, penv, std::cref(bStopLocker));
+        {
+            // Deliberately do not update the published bodies, so the viewer keeps seeing the removed body.
+            EnvironmentLock lock(penv->GetMutex());
+            penv->Remove(pbody);
+        }
+        const std::chrono::steady_clock::time_point endTime = std::chrono::steady_clock::now() + viewerUpdateWait;
+        bool bVisible = true;
+        while( std::chrono::steady_clock::now() < endTime ) {
+            bVisible = !bVisible;
+            pbody->SetVisible(bVisible);
+            pbody->Destroy();
+            pbody->InitFromBoxes(vaabbs, bVisible);
+        }
+        bStopLocker = true;
+        locker.join();
+        {
+            EnvironmentLock lock(penv->GetMutex());
+            penv->UpdatePublishedBodies();
+        }
+        std::this_thread::sleep_for(viewerUpdateWait);
+    }
+}
+
+void RunScenarios(EnvironmentBasePtr penv, ViewerBasePtr pviewer, int numIterations)
+{
+    RunScenario(penv, numIterations);
+    RunReloadRemovedBodyScenario(penv, numIterations);
     pviewer->quitmainloop();
 }
 
@@ -88,7 +154,7 @@ int main(int argc, char** argv)
     }
     penv->Add(pviewer, IAM_AllowRenaming);
 
-    std::thread worker(RunScenario, penv, pviewer, numIterations);
+    std::thread worker(RunScenarios, penv, pviewer, numIterations);
     pviewer->main(true);
     worker.join();
 
