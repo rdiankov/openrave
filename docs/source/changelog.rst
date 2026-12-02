@@ -3,6 +3,11 @@
 ChangeLog
 #########
 
+Version 0.176.4
+===============
+
+- JSON/msgpack downloads reject a response whose ``Content-Type`` is ``text/html``, treating it like a missing resource. A server that answers an unknown path with an html page and http 200 (such as a web application fallback) previously had the page parsed as msgpack, yielding a scalar document and a rapidjson assert in ``ExtractOne``.
+
 Version 0.176.3
 ===============
 
