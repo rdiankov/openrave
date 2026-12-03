@@ -3,6 +3,7 @@
 #define OPENRAVE_FCL_SPACE
 
 #include <boost/shared_ptr.hpp>
+#include <map>
 #include <memory> // c++11
 #include <vector>
 
@@ -226,6 +227,17 @@ public:
         return _vecInitializedBodies;
     }
 
+    /// \brief revision of this space, incremented every time a body's FCLKinBodyInfo changes.
+    /// Consumers record it after synchronizing and revisit only the indices whose GetBodyRevisions entry is newer.
+    inline uint64_t GetCurrentRevision() const {
+        return _nCurrentRevision;
+    }
+
+    /// \brief per environment body index, the revision at which that body last changed. 0 means never.
+    inline const std::vector<uint64_t>& GetBodyRevisions() const {
+        return _vecBodyRevisions;
+    }
+
     inline CollisionObjectPtr GetLinkBV(const KinBody::Link &link) {
         return GetLinkBV(*link.GetParent(), link.GetIndex());
     }
@@ -284,6 +296,13 @@ private:
     /// \brief pass in info.GetBody() as a reference to avoid dereferencing the weak pointer in FCLKinBodyInfo
     void _Synchronize(FCLKinBodyInfo& info, const KinBody& body);
 
+    /// \brief record that the body at envBodyIndex changed, so cached consumers re-synchronize it
+    void _MarkBodyChanged(int envBodyIndex);
+
+    /// \brief marks the body of info, but only while info is its current one: the callbacks of the other
+    /// infos of a body stay registered, and swapping one in marks the body anyway
+    void _MarkInfoChanged(const FCLKinBodyInfo& info);
+
     /// \brief controls whether the kinbody info is removed during the destructor
     class FCLKinBodyInfoRemover
     {
@@ -313,6 +332,7 @@ private:
         FCLKinBodyInfoPtr pinfo = _pinfo.lock();
         if( !!pinfo ) {
             pinfo->nLinkUpdateStamp++;
+            _MarkInfoChanged(*pinfo);
         }
     }
 
@@ -320,6 +340,7 @@ private:
         FCLKinBodyInfoPtr pinfo = _pinfo.lock();
         if( !!pinfo ) {
             pinfo->nActiveDOFUpdateStamp++;
+            _MarkInfoChanged(*pinfo);
         }
     }
 
@@ -327,6 +348,7 @@ private:
         FCLKinBodyInfoPtr pinfo = _pinfo.lock();
         if( !!pinfo ) {
             pinfo->nAttachedBodiesUpdateStamp++;
+            _MarkInfoChanged(*pinfo);
         }
     }
 
@@ -344,6 +366,9 @@ private:
 
     std::vector<int> _vecAttachedEnvBodyIndicesCache; ///< cache
     std::vector<KinBodyPtr> _vecAttachedBodiesCache; ///< cache
+
+    uint64_t _nCurrentRevision = 0; ///< incremented every time any tracked body changes
+    std::vector<uint64_t> _vecBodyRevisions; ///< per environment body index, revision at which that body last changed. 0 means it has never been recorded
 
     bool _bIsSelfCollisionChecker; // Currently not used
 };

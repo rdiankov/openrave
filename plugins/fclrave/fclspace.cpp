@@ -183,6 +183,9 @@ FCLSpace::FCLKinBodyInfoPtr FCLSpace::InitKinBody(KinBodyConstPtr pbody, FCLKinB
     }
 
     RAVELOG_VERBOSE_FORMAT("env=%s, self=%d, init body %s (%d)", _penv->GetNameId()%_bIsSelfCollisionChecker%pbody->GetName()%pbody->GetEnvironmentBodyIndex());
+    // mark before mutating, like every other mark site: ReloadKinBodyLinks below can throw and would
+    // otherwise leave the info gutted with no revision recorded for it
+    _MarkBodyChanged(pbody->GetEnvironmentBodyIndex());
     pinfo->Reset();
     pinfo->_pbody = boost::const_pointer_cast<KinBody>(pbody);
     // make sure that synchronization do occur !
@@ -259,13 +262,13 @@ bool FCLSpace::SetBodyGeometryGroup(KinBodyConstPtr pbody, const std::string& gr
         return true;
     }
 
-    poldinfo->nGeometryUpdateStamp += 1;
-
     const int maxBodyIndex = _penv->GetMaxEnvironmentBodyIndex();
     EnsureVectorSize(_cachedpinfo, maxBodyIndex + 1);
 
     const int bodyIndex = body.GetEnvironmentBodyIndex();
     OPENRAVE_ASSERT_OP_FORMAT(bodyIndex, !=, 0, "env=%s, body %s", _penv->GetNameId()%body.GetName(), OpenRAVE::ORE_InvalidState);
+    _MarkBodyChanged(bodyIndex); // mark before mutating, so a throw below still leaves the body marked
+    poldinfo->nGeometryUpdateStamp += 1;
     std::map< std::string, FCLKinBodyInfoPtr >& cache = _cachedpinfo.at(bodyIndex);
     cache[poldinfo->_geometrygroup] = poldinfo;
 
@@ -281,6 +284,7 @@ bool FCLSpace::SetBodyGeometryGroup(KinBodyConstPtr pbody, const std::string& gr
         // Set the current info to use the FCLKinBodyInfoPtr associated to groupname
         EnsureVectorSize(_currentpinfo, maxBodyIndex + 1);
         _currentpinfo.at(bodyIndex) = pinfo;
+        _MarkBodyChanged(bodyIndex); // swapping pinfo does not go through any change callback
 
         // Revoke the information inside the cache so that a potentially outdated object does not survive
         cache.erase(groupname);
@@ -354,7 +358,9 @@ std::string const& FCLSpace::GetBVHRepresentation() const {
 
 void FCLSpace::Synchronize()
 {
-    // We synchronize only the initialized bodies, which differs from oderave
+    // We synchronize only the initialized bodies, which differs from oderave.
+    // This stays a full scan: Link::SetTransform and IncrementUpdateStamp bump the update stamp without a
+    // change callback, so only this integer compare catches them. _Synchronize marks what it refreshes.
     for (const KinBodyConstPtr& pbody : _vecInitializedBodies) {
         if (!pbody) {
             continue;
@@ -446,28 +452,62 @@ const FCLSpace::FCLKinBodyInfoPtr& FCLSpace::GetInfo(const KinBody &body) const
     return _currentpinfo.at(0);
 }
 
+void FCLSpace::_MarkBodyChanged(int envBodyIndex)
+{
+    if( envBodyIndex <= 0 ) {
+        return;
+    }
+    EnsureVectorSize(_vecBodyRevisions, envBodyIndex + 1);
+    _vecBodyRevisions.at(envBodyIndex) = ++_nCurrentRevision;
+}
+
+void FCLSpace::_MarkInfoChanged(const FCLKinBodyInfo& info)
+{
+    KinBodyPtr pbody = info._pbody.lock();
+    if( !pbody ) {
+        return;
+    }
+    const int bodyIndex = pbody->GetEnvironmentBodyIndex();
+    if( 0 < bodyIndex && bodyIndex < (int)_currentpinfo.size() && _currentpinfo[bodyIndex].get() == &info ) {
+        _MarkBodyChanged(bodyIndex);
+    }
+}
+
 void FCLSpace::RemoveUserData(KinBodyConstPtr pbody) {
     if( !!pbody ) {
         RAVELOG_VERBOSE(str(boost::format("FCL User data removed from env %d (userdatakey %s) : %s") % _penv->GetId() % _userdatakey % pbody->GetName()));
         const int envId = pbody->GetEnvironmentBodyIndex();
-        if (envId < (int) _vecInitializedBodies.size()) {
-            _vecInitializedBodies.at(envId).reset();
-        }
-        FCLKinBodyInfoPtr& pinfo = GetInfo(*pbody);
-        if( !!pinfo ) {
-            pinfo->Reset();
-        }
-
         if( envId == 0 ) {
             RAVELOG_WARN_FORMAT("env=%s, body '%s' has bodyIndex=0, so not adding to the environment!", _penv->GetNameId()%pbody->GetName());
         }
-
-        if (envId < (int) _currentpinfo.size()) {
-            _currentpinfo.at(envId).reset();
-            //RAVELOG_INFO_FORMAT("erased %d but didn't pop back, size is %d", envId%_currentpinfo.size());
+        // everything this body left behind is stored under the index it was initialized with, so when the body
+        // no longer has an index, find that one and tear down there. index 0 holds no body, so nothing to do
+        int initializedBodyIndex = envId;
+        if( initializedBodyIndex <= 0 ) {
+            for (int bodyIndex = 1; bodyIndex < (int)_vecInitializedBodies.size(); ++bodyIndex) {
+                if (_vecInitializedBodies[bodyIndex] == pbody) {
+                    initializedBodyIndex = bodyIndex;
+                    break;
+                }
+            }
         }
-        if (envId < (int) _cachedpinfo.size()) {
-            _cachedpinfo.at(envId).clear();
+        if( initializedBodyIndex <= 0 ) {
+            return;
+        }
+        _MarkBodyChanged(initializedBodyIndex); // consumers must drop their cached collision objects for this body
+        if (initializedBodyIndex < (int) _vecInitializedBodies.size()) {
+            _vecInitializedBodies.at(initializedBodyIndex).reset();
+        }
+        if (initializedBodyIndex < (int) _currentpinfo.size()) {
+            FCLKinBodyInfoPtr& pinfo = _currentpinfo.at(initializedBodyIndex);
+            if( !!pinfo ) {
+                pinfo->Reset();
+            }
+            pinfo.reset();
+            //RAVELOG_INFO_FORMAT("erased %d but didn't pop back, size is %d", initializedBodyIndex%_currentpinfo.size());
+        }
+        if (initializedBodyIndex < (int) _cachedpinfo.size()) {
+            _cachedpinfo.at(initializedBodyIndex).clear();
         }
     }
 }
@@ -662,6 +702,8 @@ void FCLSpace::_Synchronize(FCLKinBodyInfo& info, const KinBody& body)
 {
     //KinBodyPtr pbody = info.GetBody();
     if( info.nLastStamp != body.GetUpdateStamp()) {
+        // mark before mutating: managers caching these collision objects have to revisit the body
+        _MarkBodyChanged(body.GetEnvironmentBodyIndex());
         info.nLastStamp = body.GetUpdateStamp();
         if( body.GetLinks().size() != info.vlinks.size() ) {
             throw OpenRAVE::OpenRAVEException(str(boost::format("env=%s, the current number of links in body '%s' are %d, and are not the same as the number cached links %d")%_penv->GetNameId()%body.GetName()%body.GetLinks().size()%info.vlinks.size()), OpenRAVE::ORE_InvalidState);
@@ -704,12 +746,19 @@ private:
 void FCLSpace::_ResetCurrentGeometryCallback(boost::weak_ptr<FCLKinBodyInfo> _pinfo)
 {
     FCLKinBodyInfoPtr pinfo = _pinfo.lock();
+    if( !pinfo ) {
+        return;
+    }
     KinBodyPtr pbody = pinfo->GetBody();
+    if( !pbody ) {
+        return;
+    }
     const int bodyIndex = pbody->GetEnvironmentBodyIndex();
     if (0 < bodyIndex && bodyIndex < (int)_currentpinfo.size()) {
         const FCLKinBodyInfoPtr& pcurrentinfo = _currentpinfo.at(bodyIndex);
 
-        if (!!pinfo && pinfo == pcurrentinfo) { //pinfo->_geometrygroup.size() == 0 ) {
+        if (pinfo == pcurrentinfo) { //pinfo->_geometrygroup.size() == 0 ) {
+            _MarkBodyChanged(bodyIndex); // ahead of the mutation below, so a throwing reload still leaves a mark
             // pinfo is current set to the current one, so should InitKinBody into _currentpinfo
             //RAVELOG_VERBOSE_FORMAT("env=%d, resetting current geometry for kinbody %s nGeometryUpdateStamp=%d, (key %s, self=%d)", _penv->GetId()%pbody->GetName()%pinfo->nGeometryUpdateStamp%_userdatakey%_bIsSelfCollisionChecker);
             pinfo->nGeometryUpdateStamp++;
@@ -728,21 +777,26 @@ void FCLSpace::_ResetCurrentGeometryCallback(boost::weak_ptr<FCLKinBodyInfo> _pi
 void FCLSpace::_ResetGeometryGroupsCallback(boost::weak_ptr<FCLKinBodyInfo> _pinfo)
 {
     FCLKinBodyInfoPtr pinfo = _pinfo.lock();
+    if( !pinfo ) {
+        return;
+    }
     KinBodyPtr pbody = pinfo->GetBody();
+    if( !pbody ) {
+        return; // ReloadKinBodyLinks below dereferences pbody
+    }
+    _MarkBodyChanged(pbody->GetEnvironmentBodyIndex());
 
     //FCLKinBodyInfoPtr pcurrentinfo = _currentpinfo.at(pbody->GetEnvironmentBodyIndex());
 
-    if( !!pinfo ) {// && pinfo->_geometrygroup.size() > 0 ) {
-        //RAVELOG_VERBOSE_FORMAT("env=%d, resetting geometry groups for kinbody %s, nGeometryUpdateStamp=%d (key %s, self=%d)", _penv->GetId()%pbody->GetName()%pinfo->nGeometryUpdateStamp%_userdatakey%_bIsSelfCollisionChecker);
-        pinfo->nGeometryUpdateStamp++;
+    //RAVELOG_VERBOSE_FORMAT("env=%d, resetting geometry groups for kinbody %s, nGeometryUpdateStamp=%d (key %s, self=%d)", _penv->GetId()%pbody->GetName()%pinfo->nGeometryUpdateStamp%_userdatakey%_bIsSelfCollisionChecker);
+    pinfo->nGeometryUpdateStamp++;
 
-        // In order to ensure that the body is removed from the FCL space if something goes wrong during the reload process,
-        // create a scoped remover that will clear our user data for this body on scope exit. If the reload succeeds, we
-        // reset the scoped remover to prevent it clearing the data.
-        ScopedUserDataRemover userDataGuard{*this, pbody};
-        ReloadKinBodyLinks(pbody, pinfo);
-        userDataGuard.Reset();
-    }
+    // In order to ensure that the body is removed from the FCL space if something goes wrong during the reload process,
+    // create a scoped remover that will clear our user data for this body on scope exit. If the reload succeeds, we
+    // reset the scoped remover to prevent it clearing the data.
+    ScopedUserDataRemover userDataGuard{*this, pbody};
+    ReloadKinBodyLinks(pbody, pinfo);
+    userDataGuard.Reset();
 
 //   FCLKinBodyInfoPtr pinfoCurrentGeometry = _cachedpinfo[pbody->GetEnvironmentBodyIndex()][std::string()];
 //   _cachedpinfo.erase(pbody->GetEnvironmentBodyIndex());

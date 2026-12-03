@@ -168,6 +168,34 @@ private:
     /// should not add anything to _vecCachedBodies! insert to _tmpSortedBuffer
     bool _AddBody(const KinBody& body, const FCLSpace::FCLKinBodyInfoPtr& pinfo, std::vector<CollisionObjectPtr>& vcolobjs, std::vector<uint64_t>& linkEnableStatesBitmasks, bool bTrackActiveDOF);
 
+    /// \brief unregisters the collision objects this manager cached for a body and invalidates the cache entry
+    void _UnregisterCachedCollisionObjects(KinBodyCache& cache);
+
+    /// \brief makes the next EnsureBodies and Synchronize revisit every body, for after all cache entries were invalidated
+    void _ResetChangeCursors();
+
+    /// \brief true if the space marked one of _vecSkippedAttachedBodyIndices since the last Synchronize
+    bool _IsSkippedAttachedBodyMarked(const std::vector<uint64_t>& vecBodyRevisions) const;
+
+    /// \brief invalidates the cache entries listed in _vecFilledBodyIndicesCache on scope exit unless disarmed.
+    /// Their collision objects are only registered in bulk at the end, so a throw before that has to leave them unfilled
+    class FilledBodyCachesInvalidator
+    {
+public:
+        FilledBodyCachesInvalidator(FCLCollisionManagerInstance& manager) : _manager(manager) {
+            _manager._vecFilledBodyIndicesCache.resize(0);
+        }
+        ~FilledBodyCachesInvalidator();
+
+        void Disarm() {
+            _bIsArmed = false;
+        }
+
+private:
+        FCLCollisionManagerInstance& _manager;
+        bool _bIsArmed = true;
+    };
+
     void _UpdateActiveLinks(const RobotBase& robot);
 
 //    void CheckCount()
@@ -201,6 +229,12 @@ private:
     BroadPhaseCollisionManagerPtr pmanager;
     std::vector<KinBodyCache> _vecCachedBodies; ///< vector of KinBodyCache(weak body, updatestamp)) where index is KinBody::GetEnvironmentBodyIndex. Index 0 has invalid entry because valid env id starts from 1.
     uint32_t _lastSyncTimeStamp; ///< timestamp when last synchronized
+    uint64_t _nLastSyncRevision = 0; ///< FCLSpace revision at the last Synchronize. 0 means the next Synchronize revisits every body
+    uint64_t _nLastEnsureBodiesRevision = 0; ///< FCLSpace revision at the last EnsureBodies, separate because Synchronize reads the same marks
+    bool _bRetryAttachedBodies = false; ///< true from consuming an attached-bodies stamp until the attached-body block in Synchronize finishes
+    std::vector<int> _vecSkippedAttachedBodyIndices; ///< attached bodies left out because FCLSpace had no info for them, re-added once the space marks them
+    bool _bIsMissingTrackingBodyLogged = false; ///< true once Synchronize warned that the tracking body is not cached, until it is again
+    std::vector<int> _vecFilledBodyIndicesCache; ///< cache, bodies whose cache entries were filled but whose objects are not registered yet
 
     std::vector<int8_t> _vecExcludeBodyIndices; ///< any bodies that should not be considered inside the manager, used with environment mode. includes environment body index of of bodies who should be excluded.
     CollisionGroup _tmpSortedBuffer; ///< cache, sorted so that we can efficiently search

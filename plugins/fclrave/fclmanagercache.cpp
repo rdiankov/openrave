@@ -139,6 +139,8 @@ void FCLCollisionManagerInstance::InitBodyManager(KinBodyConstPtr pbody, bool bT
     for (KinBodyCache& bodyCache : _vecCachedBodies) {
         bodyCache.Invalidate();
     }
+    _ResetChangeCursors();
+    _bIsMissingTrackingBodyLogged = false;
     const EnvironmentBase& env = *pbody->GetEnv();
     int maxBodyIndex = env.GetMaxEnvironmentBodyIndex();
     EnsureVectorSize(_vecCachedBodies, maxBodyIndex + 1);
@@ -154,7 +156,8 @@ void FCLCollisionManagerInstance::InitBodyManager(KinBodyConstPtr pbody, bool bT
         const KinBody& attachedBody = *pAttachedBody;
         const FCLSpace::FCLKinBodyInfoPtr& pinfo = _fclspace.GetInfo(attachedBody);
         if (!pinfo) {
-            // don't init something that isn't initialized in this checker.
+            // don't init something that isn't initialized in this checker. Synchronize adds it once the space marks it
+            _vecSkippedAttachedBodyIndices.push_back(envBodyIndex);
             RAVELOG_VERBOSE_FORMAT(
                 "body %s has attached body %s which is not initialized in this checker, ignoring for now", pbody->GetName() % attachedBody.GetName());
             continue;
@@ -227,6 +230,7 @@ void FCLCollisionManagerInstance::InitEnvironment(const std::vector<int8_t>& exc
     for (KinBodyCache& bodyCache : _vecCachedBodies) {
         bodyCache.Invalidate();
     }
+    _ResetChangeCursors();
 
     _vecExcludeBodyIndices = excludedEnvBodyIndices;
     pmanager->setup();
@@ -238,47 +242,68 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
     if (vbodies.empty()) {
         return;
     }
+    const uint64_t currentSpaceRevision = _fclspace.GetCurrentRevision();
+    if (currentSpaceRevision == _nLastEnsureBodiesRevision) {
+        return; // nothing was marked since the last call
+    }
 
     // Clear our scratch buffer
     _tmpSortedBuffer.resize(0);
 
-    // We need to make sure we resize _vecCachedBodies to allow direct lookup by body index, which we can do the first time we encounter a non-null body.
-    bool ensuredVecCachedBodies = false;
+    // Visit only the bodies marked since this function last ran: every path that fills an info marks it.
+    // vbodies is FCLSpace::GetEnvBodies(), indexed by environment body index. The cursor is separate from
+    // _nLastSyncRevision because Synchronize runs right after this on the same marks.
+    const std::vector<uint64_t>& vecBodyRevisions = _fclspace.GetBodyRevisions();
+    const int numBodyIndices = (int)std::min(vbodies.size(), vecBodyRevisions.size());
 
-    // For each tracked body, ensure that we have all necessary collision info
-    for (const KinBodyConstPtr& pbody : vbodies) {
+    // resize for direct lookup by body index. vbodies covers every index this loop can touch
+    EnsureVectorSize(_vecCachedBodies, vbodies.size());
+    FilledBodyCachesInvalidator filledBodyCachesInvalidator(*this);
+
+    // For each changed body, ensure that we have all necessary collision info
+    for (int bodyIndex = 1; bodyIndex < numBodyIndices; ++bodyIndex) {
+        if (vecBodyRevisions[bodyIndex] <= _nLastEnsureBodiesRevision) {
+            continue;
+        }
+        const KinBodyConstPtr& pbody = vbodies[bodyIndex];
         // Null bodies can be ignored
         if (!pbody) {
             continue;
         }
         const KinBody& body = *pbody;
 
-        // If this is our first real body, use it to get the max body index from the env and resize our body cache
-        if (!ensuredVecCachedBodies) {
-            EnsureVectorSize(_vecCachedBodies, body.GetEnv()->GetMaxEnvironmentBodyIndex() + 1);
-            ensuredVecCachedBodies = true;
-        }
-
         // If this body index is excluded, skip it.
-        const int bodyIndex = body.GetEnvironmentBodyIndex();
-        if (bodyIndex < _vecExcludeBodyIndices.size() && _vecExcludeBodyIndices[bodyIndex]) {
+        if (bodyIndex < (int)_vecExcludeBodyIndices.size() && _vecExcludeBodyIndices[bodyIndex]) {
             continue;
         }
 
         // If our cache of this body is still valid, then we don't need to recompute.
-        const bool bIsValid = _vecCachedBodies.at(bodyIndex).IsValid();
-        if (bIsValid) {
+        KinBodyCache& existingCache = _vecCachedBodies.at(bodyIndex);
+        if (existingCache.IsValid() && !existingCache.pwbody.owner_before(pbody) && !pbody.owner_before(existingCache.pwbody)) {
+            // already cached; Synchronize picks up whatever changed on it
             continue;
+        }
+        if (!existingCache.vcolobjs.empty()) {
+            // the index was reused by a new body. The previous one may already be gone (a checker that is not the
+            // environment's gets no RemoveKinBody), but its objects are still in pmanager and must leave before the overwrite
+            _UnregisterCachedCollisionObjects(existingCache);
         }
 
         // Calculate the collision objects for this body.
         // Note that if there are no collision volumes for an entity, _AddBody will return false.
         // We still want to cache the _absence_ of collision data however, to avoid expensive recomputes on non-colliding bodies, so cache the returned data even if it's empty.
         const FCLSpace::FCLKinBodyInfoPtr& pinfo = _fclspace.GetInfo(body);
+        if (!pinfo) {
+            // not initialized in this checker, and _AddBody and SetBodyData would both dereference it.
+            // consuming the mark is fine: every path that later fills the info records a new one
+            RAVELOG_VERBOSE_FORMAT(
+                "env=%s, body %s is not initialized in this checker, ignoring for now", body.GetEnv()->GetNameId() % body.GetName());
+            continue;
+        }
         _AddBody(body, pinfo, _ensureBodiesCollisionObjectsCache, _linkEnableStatesBitmasks, false);
-        KinBodyCache& cache = _vecCachedBodies.at(bodyIndex);
-        cache.SetBodyData(pbody, pinfo, _linkEnableStatesBitmasks);
-        cache.vcolobjs.swap(_ensureBodiesCollisionObjectsCache);
+        existingCache.SetBodyData(pbody, pinfo, _linkEnableStatesBitmasks);
+        existingCache.vcolobjs.swap(_ensureBodiesCollisionObjectsCache);
+        _vecFilledBodyIndicesCache.push_back(bodyIndex);
     }
 
     if (_tmpSortedBuffer.size() > 0) {
@@ -287,9 +312,13 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
 #endif
         pmanager->registerObjects(_tmpSortedBuffer); // bulk update
     }
+    filledBodyCachesInvalidator.Disarm();
 
     // Clear our cached collision body vector to ensure we don't prolong the lifetime of any collision objects
     _ensureBodiesCollisionObjectsCache.clear();
+
+    // advance only after the loop and the bulk register, so a throw leaves the marks for the next call
+    _nLastEnsureBodiesRevision = currentSpaceRevision;
 }
 
 bool FCLCollisionManagerInstance::RemoveBody(const KinBody& body) {
@@ -299,13 +328,7 @@ bool FCLCollisionManagerInstance::RemoveBody(const KinBody& body) {
     if ((int)_vecCachedBodies.size() > bodyIndex && bodyIndex > 0) {
         KinBodyCache& cache = _vecCachedBodies.at(bodyIndex);
         if (cache.IsValid()) {
-            for (CollisionObjectPtr& col : cache.vcolobjs) {
-                if (!!col.get()) {
-                    pmanager->unregisterObject(col.get());
-                }
-            }
-            cache.vcolobjs.resize(0);
-            cache.Invalidate();
+            _UnregisterCachedCollisionObjects(cache);
 
             return true;
         } else {
@@ -334,7 +357,9 @@ void FCLCollisionManagerInstance::Synchronize() {
         const int trackingBodyIndex = trackingbody.GetEnvironmentBodyIndex();
         KinBodyCache& trackingCache = _vecCachedBodies.at(trackingBodyIndex);
         bool isValid = trackingCache.IsValid();
-        if (!isValid) {
+        if (!isValid && !_bIsMissingTrackingBodyLogged) {
+            // logged once until the tracking body is cached again, since it stays missing while the space has no info for it
+            _bIsMissingTrackingBodyLogged = true;
             std::string ssinfo;
             for (int bodyIndexCached = 0; bodyIndexCached < (int)_vecCachedBodies.size(); ++bodyIndexCached) {
                 const KinBodyCache& cache = _vecCachedBodies[bodyIndexCached];
@@ -354,13 +379,16 @@ void FCLCollisionManagerInstance::Synchronize() {
             RAVELOG_WARN_FORMAT(
                 "%x tracking body not in current cached bodies (valid=%d) (tracking body %s (id=%d)) (env %d). Current cache is: %s",
                 this % isValid % trackingbody.GetName() % trackingBodyIndex % trackingbody.GetEnv()->GetId() % ssinfo);
-        } else {
+        } else if (isValid) {
+            _bIsMissingTrackingBodyLogged = false;
             FCLSpace::FCLKinBodyInfoPtr pinfo = trackingCache.pwinfo.lock();
             const FCLSpace::FCLKinBodyInfoPtr& pnewinfo = _fclspace.GetInfo(trackingbody); // necessary in case pinfos were swapped!
+            // a null pnewinfo means the space dropped the body's info (a geometry reload that threw); the loop
+            // below drops the cache entry
             // Also refresh when the tracked FCLKinBodyInfo object itself was swapped (e.g. a geometry-group
             // switch via SetBodyGeometryGroup): each per-group info has an independent nActiveDOFUpdateStamp
             // counter, so equal stamps across two different infos must not be read as "no active-DOF change".
-            if (trackingCache.nActiveDOFUpdateStamp != pnewinfo->nActiveDOFUpdateStamp || pinfo != pnewinfo) {
+            if (!!pnewinfo && (trackingCache.nActiveDOFUpdateStamp != pnewinfo->nActiveDOFUpdateStamp || pinfo != pnewinfo)) {
                 if (trackingbody.IsRobot()) {
                     RobotBaseConstPtr probot = OpenRAVE::RaveInterfaceConstCast<RobotBase>(ptrackingbody);
                     if (!!probot) {
@@ -411,12 +439,16 @@ void FCLCollisionManagerInstance::Synchronize() {
                                         pmanager->registerObject(pColObjRaw);
 #endif
                                         bcallsetup = true;
+                                        trackingCache.vcolobjs.at(ilink) = pcolobj;
                                     } else {
                                         if (!!trackingCache.vcolobjs.at(ilink)) {
                                             pmanager->unregisterObject(trackingCache.vcolobjs.at(ilink).get());
                                         }
+                                        // a non-null vcolobjs entry means the object is registered in pmanager,
+                                        // so an object this branch did not register must not be stored here,
+                                        // otherwise the next unregister of this entry has nothing to remove
+                                        trackingCache.vcolobjs.at(ilink).reset();
                                     }
-                                    trackingCache.vcolobjs.at(ilink) = pcolobj;
                                 } else {
                                     if (!bIsActiveLinkEnabled && !!trackingCache.vcolobjs.at(ilink)) {
                                         // RAVELOG_VERBOSE_FORMAT("env=%d %x resetting cached colobj %s %d",
@@ -438,20 +470,26 @@ void FCLCollisionManagerInstance::Synchronize() {
 
     FCLSpace::FCLKinBodyInfoPtr pinfo;
     KinBodyConstPtr pbody;
-    for (int bodyIndexCached = 1; bodyIndexCached < (int)_vecCachedBodies.size(); ++bodyIndexCached) {
+    // Visit only the bodies marked since this manager last synchronized. After Init*Manager the cursor is 0,
+    // which visits every body the space has ever marked.
+    const uint64_t currentSpaceRevision = _fclspace.GetCurrentRevision();
+    const std::vector<uint64_t>& vecBodyRevisions = _fclspace.GetBodyRevisions();
+    // nothing was marked since the last call, so only the tracking block above can have work
+    const int numBodyIndices = currentSpaceRevision == _nLastSyncRevision ? 0 : (int)std::min(_vecCachedBodies.size(), vecBodyRevisions.size());
+    for (int bodyIndexCached = 1; bodyIndexCached < numBodyIndices; ++bodyIndexCached) {
+        if (vecBodyRevisions[bodyIndexCached] <= _nLastSyncRevision) {
+            continue;
+        }
         KinBodyCache& cache = _vecCachedBodies[bodyIndexCached];
+        if (cache.vcolobjs.empty() && !cache.IsValid()) {
+            continue; // nothing cached, so nothing to update or unregister
+        }
         pbody = cache.pwbody.lock();
         if (!pbody || pbody->GetEnvironmentBodyIndex() == 0) {
             // should happen when parts are removed
             // RAVELOG_VERBOSE_FORMAT("env=%d, %u manager contains invalid body %s, removing for now", _fclspace.GetEnvironmentId()%_lastSyncTimeStamp%(!pbody ?
             // std::string() : pbody->GetName()));
-            FOREACH(itcolobj, cache.vcolobjs) {
-                if (!!itcolobj->get()) {
-                    pmanager->unregisterObject(itcolobj->get());
-                }
-            }
-            cache.vcolobjs.resize(0);
-            cache.Invalidate();
+            _UnregisterCachedCollisionObjects(cache);
             continue;
         }
 
@@ -467,6 +505,18 @@ void FCLCollisionManagerInstance::Synchronize() {
 
         pinfo = cache.pwinfo.lock();
         const FCLSpace::FCLKinBodyInfoPtr& pnewinfo = _fclspace.GetInfo(body); // necessary in case pinfos were swapped!
+        if (!pnewinfo) {
+            // the space dropped this body's info (a geometry reload that threw), so the LinkInfos behind our
+            // objects are gone. EnsureBodies or the attached-body block re-adds it once the space marks it again
+            if (!!ptrackingbody) {
+                _vecSkippedAttachedBodyIndices.push_back(bodyIndexCached);
+            }
+            RAVELOG_VERBOSE_FORMAT(
+                "env=%s, %u body %s is no longer tracked by the fcl space, dropping its cached collision objects",
+                body.GetEnv()->GetNameId() % _lastSyncTimeStamp % body.GetName());
+            _UnregisterCachedCollisionObjects(cache);
+            continue;
+        }
         if (pinfo != pnewinfo) {
             // everything changed!
             RAVELOG_VERBOSE_FORMAT("%u body %s entire FCLKinBodyInfo changed", _lastSyncTimeStamp % pbody->GetName());
@@ -690,13 +740,16 @@ void FCLCollisionManagerInstance::Synchronize() {
             //  bodies changed!
             if (!!ptrackingbody) {
                 bAttachedBodiesChanged = true;
+                _bRetryAttachedBodies = true; // the stamp is consumed below, so a throw before the attached-body block must not lose it
             }
 
             cache.nAttachedBodiesUpdateStamp = kinBodyInfo.nAttachedBodiesUpdateStamp;
         }
     }
-
-    if (bAttachedBodiesChanged && !!ptrackingbody) {
+    if (!!ptrackingbody && (bAttachedBodiesChanged || _bRetryAttachedBodies || _IsSkippedAttachedBodyMarked(vecBodyRevisions))) {
+        _bRetryAttachedBodies = true; // stays set if anything below throws
+        _vecSkippedAttachedBodyIndices.resize(0);
+        FilledBodyCachesInvalidator filledBodyCachesInvalidator(*this);
         // since tracking have to update all the bodies
         std::vector<KinBodyPtr>& vecAttachedEnvBodies = _vecAttachedEnvBodiesCache;
         std::vector<int>& vecAttachedEnvBodyIndices = _vecAttachedEnvBodyIndicesCache;
@@ -722,7 +775,28 @@ void FCLCollisionManagerInstance::Synchronize() {
             }
 
             const FCLSpace::FCLKinBodyInfoPtr& pInfo = _fclspace.GetInfo(attached);
-            if (_AddBody(attached, pInfo, cache.vcolobjs, _linkEnableStatesBitmasks, _bTrackActiveDOF && (pattached == ptrackingbody))) {
+            if (!pInfo) {
+                // not initialized in this checker, same as the skip in InitBodyManager
+                _vecSkippedAttachedBodyIndices.push_back(attachedBodyIndex);
+                RAVELOG_VERBOSE_FORMAT(
+                    "env=%s, attached body %s is not initialized in this checker, ignoring for now",
+                    attached.GetEnv()->GetNameId() % attached.GetName());
+                continue;
+            }
+            const bool bIsTrackingActiveDOF = _bTrackActiveDOF && (pattached == ptrackingbody);
+            if (bIsTrackingActiveDOF) {
+                // the active DOFs may have changed while the space had no info for this body, and no stamp recorded it
+                RobotBaseConstPtr probot = OpenRAVE::RaveInterfaceConstCast<RobotBase>(ptrackingbody);
+                if (!!probot) {
+                    _UpdateActiveLinks(*probot);
+                }
+            }
+            if (!cache.vcolobjs.empty()) {
+                _UnregisterCachedCollisionObjects(cache); // left by a body that was at this index before, same as in EnsureBodies
+            }
+            // before _AddBody, which fills cache.vcolobjs and can throw part way through
+            _vecFilledBodyIndicesCache.push_back(attachedBodyIndex);
+            if (_AddBody(attached, pInfo, cache.vcolobjs, _linkEnableStatesBitmasks, bIsTrackingActiveDOF)) {
                 bcallsetup = true;
             }
             // RAVELOG_VERBOSE_FORMAT("env=%d, %x (self=%d) %u adding body %s (%d)",
@@ -758,17 +832,19 @@ void FCLCollisionManagerInstance::Synchronize() {
                     RAVELOG_VERBOSE_FORMAT("env=%s, %x, %u removing old cache %d", pBody->GetEnv()->GetNameId() % this % _lastSyncTimeStamp % cachedBodyIndex);
                 }
                 // not in attached bodies so should remove
-                FOREACH(itcol, cache.vcolobjs) {
-                    if (!!itcol->get()) {
-                        pmanager->unregisterObject(itcol->get());
-                    }
-                }
-                cache.vcolobjs.resize(0);
-                cache.Invalidate();
+                _UnregisterCachedCollisionObjects(cache);
             }
         }
+        if (_tmpSortedBuffer.size() > 0) {
+#ifdef FCLRAVE_DEBUG_COLLISION_OBJECTS
+            SaveCollisionObjectDebugInfos();
+#endif
+            pmanager->registerObjects(_tmpSortedBuffer); // bulk update
+            _tmpSortedBuffer.resize(0);
+        }
+        filledBodyCachesInvalidator.Disarm();
+        _bRetryAttachedBodies = false;
     }
-
     if (_tmpSortedBuffer.size() > 0) {
 #ifdef FCLRAVE_DEBUG_COLLISION_OBJECTS
         SaveCollisionObjectDebugInfos();
@@ -778,6 +854,9 @@ void FCLCollisionManagerInstance::Synchronize() {
     if (bcallsetup) {
         pmanager->setup();
     }
+    // advance only after everything above succeeded: at(), _AddBody, registerObjects and setup can all
+    // throw, and advancing earlier would drop the marks of every body after the throwing one
+    _nLastSyncRevision = currentSpaceRevision;
 }
 
 bool FCLCollisionManagerInstance::_AddBody(
@@ -818,6 +897,44 @@ bool FCLCollisionManagerInstance::_AddBody(
         }
     }
     return bsetUpdateStamp;
+}
+
+void FCLCollisionManagerInstance::_UnregisterCachedCollisionObjects(KinBodyCache& cache) {
+    FOREACH(itcolobj, cache.vcolobjs) {
+        if (!!itcolobj->get()) {
+            pmanager->unregisterObject(itcolobj->get());
+        }
+    }
+    cache.vcolobjs.resize(0); // has to happen before Invalidate, which warns on a non-empty vcolobjs
+    cache.Invalidate();
+}
+
+void FCLCollisionManagerInstance::_ResetChangeCursors() {
+    _nLastSyncRevision = 0;
+    _nLastEnsureBodiesRevision = 0;
+    _bRetryAttachedBodies = false;
+    _vecSkippedAttachedBodyIndices.resize(0);
+}
+
+bool FCLCollisionManagerInstance::_IsSkippedAttachedBodyMarked(const std::vector<uint64_t>& vecBodyRevisions) const {
+    for (int bodyIndex : _vecSkippedAttachedBodyIndices) {
+        if (bodyIndex < (int)vecBodyRevisions.size() && vecBodyRevisions[bodyIndex] > _nLastSyncRevision) {
+            return true;
+        }
+    }
+    return false;
+}
+
+FCLCollisionManagerInstance::FilledBodyCachesInvalidator::~FilledBodyCachesInvalidator() {
+    if (!_bIsArmed) {
+        return;
+    }
+    for (int bodyIndex : _manager._vecFilledBodyIndicesCache) {
+        KinBodyCache& cache = _manager._vecCachedBodies[bodyIndex];
+        cache.vcolobjs.resize(0);
+        cache.Invalidate();
+    }
+    _manager._tmpSortedBuffer.resize(0);
 }
 
 void FCLCollisionManagerInstance::_UpdateActiveLinks(const RobotBase& robot) {
