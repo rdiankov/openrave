@@ -279,13 +279,13 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
 
         // If our cache of this body is still valid, then we don't need to recompute.
         KinBodyCache& existingCache = _vecCachedBodies.at(bodyIndex);
-        if (existingCache.IsValid()) {
-            if (!existingCache.pwbody.owner_before(pbody) && !pbody.owner_before(existingCache.pwbody)) {
-                // already cached; Synchronize picks up whatever changed on it
-                continue;
-            }
-            // the index was reused by a new body while the previously cached one is still alive. The mark
-            // is consumed now, so dropping the stale entry here is the only chance to add the new body
+        if (existingCache.IsValid() && !existingCache.pwbody.owner_before(pbody) && !pbody.owner_before(existingCache.pwbody)) {
+            // already cached; Synchronize picks up whatever changed on it
+            continue;
+        }
+        if (!existingCache.vcolobjs.empty()) {
+            // the index was reused by a new body. The previous one may already be gone (a checker that is not the
+            // environment's gets no RemoveKinBody), but its objects are still in pmanager and must leave before the overwrite
             _UnregisterCachedCollisionObjects(existingCache);
         }
 
@@ -790,6 +790,9 @@ void FCLCollisionManagerInstance::Synchronize() {
                 if (!!probot) {
                     _UpdateActiveLinks(*probot);
                 }
+            }
+            if (!cache.vcolobjs.empty()) {
+                _UnregisterCachedCollisionObjects(cache); // left by a body that was at this index before, same as in EnsureBodies
             }
             // before _AddBody, which fills cache.vcolobjs and can throw part way through
             _vecFilledBodyIndicesCache.push_back(attachedBodyIndex);
