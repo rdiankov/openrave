@@ -1504,6 +1504,9 @@ osg::ref_ptr<osg::Camera> QOSGViewerWidget::_CreateHUDCamera( int x, int y, int 
     osg::ref_ptr<osg::Camera> camera(new osg::Camera());
     camera->setProjectionMatrix(osg::Matrix::ortho(-1,1,-1,1,1,10));
 
+    // Without this, the HUD can be stretched.
+    camera->setProjectionResizePolicy(osg::Camera::FIXED);
+
     // draw subgraph after main camera view.
     camera->setRenderOrder(osg::Camera::POST_RENDER);
 
