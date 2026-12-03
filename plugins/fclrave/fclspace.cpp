@@ -2,6 +2,7 @@
 
 #include "fclspace.h"
 #include <fcl/container.h>
+#include <exception>
 
 namespace fclrave {
 
@@ -355,11 +356,23 @@ std::string const& FCLSpace::GetBVHRepresentation() const {
 void FCLSpace::Synchronize()
 {
     // We synchronize only the initialized bodies, which differs from oderave
+    // a body that fails to synchronize must not keep the bodies after it stale, so rethrow only at the end
+    std::exception_ptr pfirstexception;
     for (const KinBodyConstPtr& pbody : _vecInitializedBodies) {
         if (!pbody) {
             continue;
         }
-        Synchronize(*pbody);
+        try {
+            Synchronize(*pbody);
+        }
+        catch (...) {
+            if (!pfirstexception) {
+                pfirstexception = std::current_exception();
+            }
+        }
+    }
+    if (!!pfirstexception) {
+        std::rethrow_exception(pfirstexception);
     }
 }
 
@@ -395,6 +408,7 @@ void FCLSpace::SynchronizeWithAttached(const KinBody &body)
 void FCLSpace::SynchronizeExcluded(const KinBodyConstPtr& pbodyexcluded)
 {
     // We synchronize only the initialized bodies, which differs from oderave
+    std::exception_ptr pfirstexception;
     for (const KinBodyConstPtr& pbody : _vecInitializedBodies) {
         if (!pbody) {
             continue;
@@ -402,7 +416,17 @@ void FCLSpace::SynchronizeExcluded(const KinBodyConstPtr& pbodyexcluded)
         if (pbody == pbodyexcluded) {
             continue;
         }
-        Synchronize(*pbody);
+        try {
+            Synchronize(*pbody);
+        }
+        catch (...) {
+            if (!pfirstexception) {
+                pfirstexception = std::current_exception();
+            }
+        }
+    }
+    if (!!pfirstexception) {
+        std::rethrow_exception(pfirstexception);
     }
 }
 
@@ -662,14 +686,19 @@ void FCLSpace::_Synchronize(FCLKinBodyInfo& info, const KinBody& body)
 {
     //KinBodyPtr pbody = info.GetBody();
     if( info.nLastStamp != body.GetUpdateStamp()) {
-        info.nLastStamp = body.GetUpdateStamp();
         if( body.GetLinks().size() != info.vlinks.size() ) {
-            throw OpenRAVE::OpenRAVEException(str(boost::format("env=%s, the current number of links in body '%s' are %d, and are not the same as the number cached links %d")%_penv->GetNameId()%body.GetName()%body.GetLinks().size()%info.vlinks.size()), OpenRAVE::ORE_InvalidState);
+            // a reload that threw part way leaves vlinks short. Rebuild it rather than sync a subset of the links;
+            // if the reload throws again, nLastStamp stays stale so every later call retries instead of going quiet
+            RAVELOG_WARN_FORMAT("env=%s, the current number of links in body '%s' are %d, and are not the same as the number cached links %d, so reloading them", _penv->GetNameId()%body.GetName()%body.GetLinks().size()%info.vlinks.size());
+            info.nGeometryUpdateStamp++;
+            info.nLastLinkReloadStamp = body.GetUpdateStamp() - 1;
+            ReloadKinBodyLinks(body.shared_kinbody_const(), info.shared_from_this());
         }
 
         for(size_t i = 0; i < body.GetLinks().size(); ++i) {
             _SynchronizeLink(info, body, i);
         }
+        info.nLastStamp = body.GetUpdateStamp();
 
         // Does this have any use ?
         // if( !!_synccallback ) {
