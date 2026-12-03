@@ -242,6 +242,10 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
     if (vbodies.empty()) {
         return;
     }
+    const uint64_t currentSpaceRevision = _fclspace.GetCurrentRevision();
+    if (currentSpaceRevision == _nLastEnsureBodiesRevision) {
+        return; // nothing was marked since the last call
+    }
 
     // Clear our scratch buffer
     _tmpSortedBuffer.resize(0);
@@ -249,7 +253,6 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
     // Visit only the bodies marked since this function last ran: every path that fills an info marks it.
     // vbodies is FCLSpace::GetEnvBodies(), indexed by environment body index. The cursor is separate from
     // _nLastSyncRevision because Synchronize runs right after this on the same marks.
-    const uint64_t currentSpaceRevision = _fclspace.GetCurrentRevision();
     const std::vector<uint64_t>& vecBodyRevisions = _fclspace.GetBodyRevisions();
     const int numBodyIndices = (int)std::min(vbodies.size(), vecBodyRevisions.size());
 
@@ -277,7 +280,7 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
         // If our cache of this body is still valid, then we don't need to recompute.
         KinBodyCache& existingCache = _vecCachedBodies.at(bodyIndex);
         if (existingCache.IsValid()) {
-            if (existingCache.pwbody.lock() == pbody) {
+            if (!existingCache.pwbody.owner_before(pbody) && !pbody.owner_before(existingCache.pwbody)) {
                 // already cached; Synchronize picks up whatever changed on it
                 continue;
             }
@@ -471,7 +474,8 @@ void FCLCollisionManagerInstance::Synchronize() {
     // which visits every body the space has ever marked.
     const uint64_t currentSpaceRevision = _fclspace.GetCurrentRevision();
     const std::vector<uint64_t>& vecBodyRevisions = _fclspace.GetBodyRevisions();
-    const int numBodyIndices = (int)std::min(_vecCachedBodies.size(), vecBodyRevisions.size());
+    // nothing was marked since the last call, so only the tracking block above can have work
+    const int numBodyIndices = currentSpaceRevision == _nLastSyncRevision ? 0 : (int)std::min(_vecCachedBodies.size(), vecBodyRevisions.size());
     for (int bodyIndexCached = 1; bodyIndexCached < numBodyIndices; ++bodyIndexCached) {
         if (vecBodyRevisions[bodyIndexCached] <= _nLastSyncRevision) {
             continue;
