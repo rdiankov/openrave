@@ -233,6 +233,7 @@ private:
     uint64_t _nLastEnsureBodiesRevision = 0; ///< FCLSpace revision at the last EnsureBodies, separate because Synchronize reads the same marks
     bool _bRetryAttachedBodies = false; ///< true from consuming an attached-bodies stamp until the attached-body block in Synchronize finishes
     std::vector<int> _vecSkippedAttachedBodyIndices; ///< attached bodies left out because FCLSpace had no info for them, re-added once the space marks them
+    bool _bIsMissingTrackingBodyLogged = false; ///< true once Synchronize warned that the tracking body is not cached, until it is again
     std::vector<int> _vecFilledBodyIndicesCache; ///< cache, bodies whose cache entries were filled but whose objects are not registered yet
 
     std::vector<int8_t> _vecExcludeBodyIndices; ///< any bodies that should not be considered inside the manager, used with environment mode. includes environment body index of of bodies who should be excluded.

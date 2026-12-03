@@ -140,6 +140,7 @@ void FCLCollisionManagerInstance::InitBodyManager(KinBodyConstPtr pbody, bool bT
         bodyCache.Invalidate();
     }
     _ResetChangeCursors();
+    _bIsMissingTrackingBodyLogged = false;
     const EnvironmentBase& env = *pbody->GetEnv();
     int maxBodyIndex = env.GetMaxEnvironmentBodyIndex();
     EnsureVectorSize(_vecCachedBodies, maxBodyIndex + 1);
@@ -353,7 +354,9 @@ void FCLCollisionManagerInstance::Synchronize() {
         const int trackingBodyIndex = trackingbody.GetEnvironmentBodyIndex();
         KinBodyCache& trackingCache = _vecCachedBodies.at(trackingBodyIndex);
         bool isValid = trackingCache.IsValid();
-        if (!isValid) {
+        if (!isValid && !_bIsMissingTrackingBodyLogged) {
+            // logged once until the tracking body is cached again, since it stays missing while the space has no info for it
+            _bIsMissingTrackingBodyLogged = true;
             std::string ssinfo;
             for (int bodyIndexCached = 0; bodyIndexCached < (int)_vecCachedBodies.size(); ++bodyIndexCached) {
                 const KinBodyCache& cache = _vecCachedBodies[bodyIndexCached];
@@ -373,7 +376,8 @@ void FCLCollisionManagerInstance::Synchronize() {
             RAVELOG_WARN_FORMAT(
                 "%x tracking body not in current cached bodies (valid=%d) (tracking body %s (id=%d)) (env %d). Current cache is: %s",
                 this % isValid % trackingbody.GetName() % trackingBodyIndex % trackingbody.GetEnv()->GetId() % ssinfo);
-        } else {
+        } else if (isValid) {
+            _bIsMissingTrackingBodyLogged = false;
             FCLSpace::FCLKinBodyInfoPtr pinfo = trackingCache.pwinfo.lock();
             const FCLSpace::FCLKinBodyInfoPtr& pnewinfo = _fclspace.GetInfo(trackingbody); // necessary in case pinfos were swapped!
             // a null pnewinfo means the space dropped the body's info (a geometry reload that threw); the loop
@@ -775,13 +779,22 @@ void FCLCollisionManagerInstance::Synchronize() {
                     attached.GetEnv()->GetNameId() % attached.GetName());
                 continue;
             }
-            if (_AddBody(attached, pInfo, cache.vcolobjs, _linkEnableStatesBitmasks, _bTrackActiveDOF && (pattached == ptrackingbody))) {
+            const bool bIsTrackingActiveDOF = _bTrackActiveDOF && (pattached == ptrackingbody);
+            if (bIsTrackingActiveDOF) {
+                // the active DOFs may have changed while the space had no info for this body, and no stamp recorded it
+                RobotBaseConstPtr probot = OpenRAVE::RaveInterfaceConstCast<RobotBase>(ptrackingbody);
+                if (!!probot) {
+                    _UpdateActiveLinks(*probot);
+                }
+            }
+            // before _AddBody, which fills cache.vcolobjs and can throw part way through
+            _vecFilledBodyIndicesCache.push_back(attachedBodyIndex);
+            if (_AddBody(attached, pInfo, cache.vcolobjs, _linkEnableStatesBitmasks, bIsTrackingActiveDOF)) {
                 bcallsetup = true;
             }
             // RAVELOG_VERBOSE_FORMAT("env=%d, %x (self=%d) %u adding body %s (%d)",
             // cache.GetEnv()->GetId()%this%_fclspace.IsSelfCollisionChecker()%_lastSyncTimeStamp%cache.GetName()%attachedBodyIndex);
             cache.SetBodyData(pattached, pInfo, _linkEnableStatesBitmasks);
-            _vecFilledBodyIndicesCache.push_back(attachedBodyIndex);
             // cache.vcolobjs.swap(vcolobjs);
             //                     else {
             //                         RAVELOG_VERBOSE_FORMAT("env=%d %x could not add attached body %s for tracking body %s",
