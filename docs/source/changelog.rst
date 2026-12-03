@@ -3,6 +3,11 @@
 ChangeLog
 #########
 
+Version 0.176.4
+===============
+
+- qtosgrave: fix the HUD label text being stretched or squeezed after the viewer is resized.
+
 Version 0.176.3
 ===============
 
