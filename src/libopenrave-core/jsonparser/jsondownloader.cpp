@@ -70,7 +70,11 @@ static void _ParseDocument(OpenRAVE::JSONDownloadContextPtr pContext)
         }
     }
     else if (StringEndsWith(uri, ".msgpack")) {
-        MsgPack::ParseMsgPack(*(pContext->pDoc), pContext->buffer.data(), pContext->buffer.size());
+        size_t offset = 0;
+        MsgPack::ParseMsgPack(*(pContext->pDoc), pContext->buffer.data(), pContext->buffer.size(), offset);
+        if (offset != pContext->buffer.size()) {
+            throw OPENRAVE_EXCEPTION_FORMAT("failed to parse msgpack document \"%s\", %d trailing bytes after the first object", pContext->uri % (pContext->buffer.size() - offset), ORE_CurlInvalidResponse);
+        }
     }
     else if (StringEndsWith(uri, ".gpg")) {
         _DecryptDocument(pContext);
