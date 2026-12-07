@@ -123,3 +123,24 @@ jobs:
       run: |
         cd test
         PYTHONPATH=/usr/local/lib/python3.13/site-packages OPENRAVE_DATA=$PWD/../src python3 -m nose test_binary_trajectory.py test_collada.py test_collision.py test_configurationcache.py test_controller.py test_environment.py test_geometry.py test_iksolver.py test_kinematics.py test_physics.py test_planning.py test_robot.py test_sampling.py test_trajectory.py
+    - name: Type check
+      # Type-check the installed openravepy package with mypy (configuration: mypy.ini).
+      # mypy cannot check the package in place: setup-python does not look at /usr/local/lib, and the
+      # pure-Python modules import the binding module relatively. So copy the modules into a staging
+      # openravepy package and put a stub of the binding module next to them.
+      run: |
+        set -e
+        python3 -m pip install mypy==1.20.0 pybind11-stubgen==2.5.5 types-six==1.17.0.20261008
+        SITE_PACKAGES=/usr/local/lib/python3.13/site-packages
+        STAGE_DIR="$RUNNER_TEMP/mypy"
+        STUBS_DIR="$RUNNER_TEMP/stubs"
+        mkdir -p "$STAGE_DIR/openravepy"
+        # _openravepy_ is a symlink to the versioned package directory
+        (cd "$SITE_PACKAGES/openravepy/_openravepy_/" && find . -name '*.py' -not -path '*/__pycache__/*' -exec cp --parents {} "$STAGE_DIR/openravepy/" \;)
+        PYTHONPATH=$SITE_PACKAGES pybind11-stubgen openravepy._openravepy_.openravepy_int -o "$STUBS_DIR" --ignore-all-errors
+        STUB_FILE="$STUBS_DIR/openravepy/_openravepy_/openravepy_int.pyi"
+        if [ ! -f "$STUB_FILE" ]; then
+          STUB_FILE="$STUBS_DIR/openravepy/_openravepy_/openravepy_int/__init__.pyi"
+        fi
+        cp "$STUB_FILE" "$STAGE_DIR/openravepy/openravepy_int.pyi"
+        MYPYPATH="$STAGE_DIR" python3 -m mypy --config-file mypy.ini -p openravepy
