@@ -155,6 +155,7 @@ from os import getcwd, remove
 import distutils
 from distutils import ccompiler
 from optparse import OptionParser
+from typing import Optional
 import six
 
 from itertools import permutations, combinations
@@ -256,7 +257,7 @@ class InverseKinematicsModel(DatabaseGenerator):
         self.ikfastproblem = RaveCreateModule(self.env,'ikfast')
         if self.ikfastproblem is not None:
             self.env.Add(self.ikfastproblem)
-        self.iktype = iktype
+        self.iktype: Optional[IkParameterizationType] = iktype
         self.iksolver = None
         self.freeinc = None
         if freeindices is not None:
