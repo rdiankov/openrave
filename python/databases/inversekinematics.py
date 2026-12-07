@@ -356,6 +356,9 @@ class InverseKinematicsModel(DatabaseGenerator):
     def getversion(self):
         return int(self.ikfastVersion, 16)
     def getikname(self):
+        if self.iktype is None:
+            raise InverseKinematicsError(u'ik type is not set')
+
         return 'ikfast ikfast.%s.%s.%s'%(self.manip.GetInverseKinematicsStructureHash(self.iktype),self.iktype.name,self.manip.GetName())
 
     def setrobot(self,freeinc=None):
