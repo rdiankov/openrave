@@ -3,10 +3,30 @@
 ChangeLog
 #########
 
-Version 0.176.1
+Version 0.176.5
 ===============
 
 - ``InverseKinematicsModel``: use the ik type name (e.g. ``Transform6D``) instead of ``str()`` of the pybind11 enum (``IkParameterizationType.Transform6D``) in the ikfast solver name and the source, library and stats file names, so existing solver caches are found again.
+
+Version 0.176.4
+===============
+
+- qtosgrave: fix the HUD label text being stretched or squeezed after the viewer is resized.
+
+Version 0.176.3
+===============
+
+- ``RobotBase::Clone`` copies the infos of each connected body instead of sharing them with the original robot.
+
+Version 0.176.2
+===============
+
+- openravepy: ``env.Lock(timeout)`` releases the GIL while waiting for the environment after spinning up to 2ms with the GIL, same as ``env.Lock()``. Previously it kept the GIL, so a thread holding the environment and needing the GIL could not release it until the timeout, and other Python threads were blocked meanwhile.
+
+Version 0.176.1
+===============
+
+- Speed up ``KinBody::Release`` and removing a grabbed body from the environment when the grabber holds many bodies. The grab is looked up by environment body index instead of scanning all grabs, and the grabber's attached body list is searched without locking every entry.
 
 Version 0.176.0
 ===============
