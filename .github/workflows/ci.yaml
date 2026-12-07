@@ -117,12 +117,6 @@ jobs:
         cd build
         ninja test_qtosgrave_removedbody
         xvfb-run -a ./plugins/qtosgrave/test_qtosgrave_removedbody 10
-    - name: Basic Test
-      # setup-python does not look at /usr/local/lib
-      # todo: check other tests
-      run: |
-        cd test
-        PYTHONPATH=/usr/local/lib/python3.13/site-packages OPENRAVE_DATA=$PWD/../src python3 -m nose test_binary_trajectory.py test_collada.py test_collision.py test_configurationcache.py test_controller.py test_environment.py test_geometry.py test_iksolver.py test_kinematics.py test_physics.py test_planning.py test_robot.py test_sampling.py test_trajectory.py
     - name: Type check
       # Type-check the installed openravepy package with mypy (configuration: mypy.ini).
       # mypy cannot check the package in place: setup-python does not look at /usr/local/lib, and the
@@ -144,3 +138,9 @@ jobs:
         fi
         cp "$STUB_FILE" "$STAGE_DIR/openravepy/openravepy_int.pyi"
         MYPYPATH="$STAGE_DIR" python3 -m mypy --config-file mypy.ini -p openravepy
+    - name: Basic Test
+      # setup-python does not look at /usr/local/lib
+      # todo: check other tests
+      run: |
+        cd test
+        PYTHONPATH=/usr/local/lib/python3.13/site-packages OPENRAVE_DATA=$PWD/../src python3 -m nose test_binary_trajectory.py test_collada.py test_collision.py test_configurationcache.py test_controller.py test_environment.py test_geometry.py test_iksolver.py test_kinematics.py test_physics.py test_planning.py test_robot.py test_sampling.py test_trajectory.py
