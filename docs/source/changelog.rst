@@ -3,10 +3,15 @@
 ChangeLog
 #########
 
-Version 0.176.4
+Version 0.176.5
 ===============
 
 - fclrave: fix a crash on the next collision check after ``env.Reset()`` or after cloning into an existing environment. The cached collision managers are now cleared when the environment is destroyed, and the old collision objects of a body are unregistered from the manager before its cache entry is replaced.
+
+Version 0.176.4
+===============
+
+- qtosgrave: fix the HUD label text being stretched or squeezed after the viewer is resized.
 
 Version 0.176.3
 ===============
