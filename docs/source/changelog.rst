@@ -3,6 +3,11 @@
 ChangeLog
 #########
 
+Version 0.176.6
+===============
+
+- ``SampleRangeSameDeltaTime`` and ``Sample`` without a spec accept a time down to ``-g_fEpsilon``, the tolerance ``Sample`` with a spec already allows. Previously any negative time threw (``ORE_InvalidArguments`` from ``SampleRangeSameDeltaTime``, ``ORE_Assert`` from ``Sample``).
+
 Version 0.176.5
 ===============
 
