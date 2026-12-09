@@ -366,7 +366,7 @@ public:
     {
         BOOST_ASSERT(_bInit);
         OPENRAVE_ASSERT_OP_FORMAT(_timeoffset,>=,0, "Trajectory does not have 'deltatime' in the spec with groups [%s]", _GetGroupNamesFromSpecString(_spec), ORE_InvalidState);
-        BOOST_ASSERT(time >= 0);
+        BOOST_ASSERT(time >= -g_fEpsilon);
         _ComputeInternal();
         OPENRAVE_ASSERT_OP_FORMAT0((int)_vtrajdata.size(),>=,_spec.GetDOF(), "trajectory needs at least one point to sample from", ORE_InvalidArguments);
         if( IS_DEBUGLEVEL(Level_Verbose) || (RaveGetDebugLevel() & Level_VerifyPlans) ) {
@@ -1745,7 +1745,7 @@ protected:
     {
         BOOST_ASSERT(_bInit);
         OPENRAVE_ASSERT_OP_FORMAT(_timeoffset,>=,0, "Trajectory does not have 'deltatime' in the spec with groups [%s]", _GetGroupNamesFromSpecString(_spec), ORE_InvalidState);
-        OPENRAVE_ASSERT_OP_FORMAT0(startTime,>=,0, "start time needs to be non-negative", ORE_InvalidArguments);
+        OPENRAVE_ASSERT_OP_FORMAT0(startTime,>=,-g_fEpsilon, "start time needs to be non-negative", ORE_InvalidArguments);
         OPENRAVE_ASSERT_OP_FORMAT0(stopTime,>=,startTime, "stop time needs to be at least start time", ORE_InvalidArguments);
 
         _ComputeInternal();
