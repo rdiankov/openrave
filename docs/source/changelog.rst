@@ -3,13 +3,18 @@
 ChangeLog
 #########
 
-Version 0.176.5
+Version 0.176.6
 ===============
 
 - JSON downloader: an http 200 response with an html Content-Type (such as a web application fallback page) is treated like a missing resource instead of being parsed as document data.
 - JSON downloader: a downloaded msgpack document with trailing bytes after the first object is rejected.
 - Add ``MsgPack::ParseMsgPack(d, data, size, offset)``, which reports where the first object ends.
 - ``ExtractOne`` and ``ExtractFirst`` throw ``ORE_InvalidArguments`` when the document is not an object, like ``ExtractAll``, instead of hitting a rapidjson assert.
+
+Version 0.176.5
+===============
+
+- fclrave: fix a crash on the next collision check after ``env.Reset()`` or after cloning into an existing environment. The cached collision managers are now cleared when the environment is destroyed, and the old collision objects of a body are unregistered from the manager before its cache entry is replaced.
 
 Version 0.176.4
 ===============
