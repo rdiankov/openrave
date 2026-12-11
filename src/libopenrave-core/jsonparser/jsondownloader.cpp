@@ -41,6 +41,21 @@ static void _DecryptDocument(OpenRAVE::JSONDownloadContextPtr pContext)
     }
 }
 
+/// \brief returns true if the media type of a Content-Type header value is text/html, ignoring case and parameters such as charset
+static bool _IsHTMLContentType(const char* pContentType)
+{
+    while (*pContentType == ' ' || *pContentType == '\t') {
+        ++pContentType;
+    }
+    static const char htmlMediaType[] = "text/html";
+    static const size_t htmlMediaTypeLength = sizeof(htmlMediaType) - 1;
+    if (strncasecmp(pContentType, htmlMediaType, htmlMediaTypeLength) != 0) {
+        return false;
+    }
+    const char nextCharacter = pContentType[htmlMediaTypeLength];
+    return nextCharacter == '\0' || nextCharacter == ';' || nextCharacter == ' ' || nextCharacter == '\t';
+}
+
 static void _ParseDocument(OpenRAVE::JSONDownloadContextPtr pContext)
 {
     size_t hashIndex = pContext->uri.rfind('#');
@@ -55,7 +70,11 @@ static void _ParseDocument(OpenRAVE::JSONDownloadContextPtr pContext)
         }
     }
     else if (StringEndsWith(uri, ".msgpack")) {
-        MsgPack::ParseMsgPack(*(pContext->pDoc), pContext->buffer.data(), pContext->buffer.size());
+        size_t offset = 0;
+        MsgPack::ParseMsgPack(*(pContext->pDoc), pContext->buffer.data(), pContext->buffer.size(), offset);
+        if (offset != pContext->buffer.size()) {
+            throw OPENRAVE_EXCEPTION_FORMAT("failed to parse msgpack document \"%s\", %d trailing bytes after the first object", pContext->uri % (pContext->buffer.size() - offset), ORE_CurlInvalidResponse);
+        }
     }
     else if (StringEndsWith(uri, ".gpg")) {
         _DecryptDocument(pContext);
@@ -199,6 +218,19 @@ bool JSONDownloaderScope::WaitForDownloads(bool bMustResolveURI, uint64_t timeou
                 }
                 else {
                     RAVELOG_DEBUG_FORMAT("%s failed to download uri '%s', received http %d response, continuing since mustresolveuri is not true", _contextdesc%pContext->uri%responseCode);
+                    bHasInvalidURI = true;
+                    continue;
+                }
+            }
+
+            // a server can answer an unknown path with an html page (such as a web application fallback) and http 200; parsing it as msgpack yields a scalar instead of an object
+            const char* pContentType = nullptr;
+            if (curl_easy_getinfo(pContext->curl, CURLINFO_CONTENT_TYPE, &pContentType) == CURLE_OK && !!pContentType && _IsHTMLContentType(pContentType)) {
+                if (bMustResolveURI) {
+                    throw OPENRAVE_EXCEPTION_FORMAT("%s failed to download uri '%s', received content type '%s' instead of document data", _contextdesc % pContext->uri % pContentType, ORE_InvalidURI);
+                }
+                else {
+                    RAVELOG_DEBUG_FORMAT("%s failed to download uri '%s', received content type '%s' instead of document data, continuing since mustresolveuri is not true", _contextdesc % pContext->uri % pContentType);
                     bHasInvalidURI = true;
                     continue;
                 }

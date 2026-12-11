@@ -275,8 +275,15 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
         // Note that if there are no collision volumes for an entity, _AddBody will return false.
         // We still want to cache the _absence_ of collision data however, to avoid expensive recomputes on non-colliding bodies, so cache the returned data even if it's empty.
         const FCLSpace::FCLKinBodyInfoPtr& pinfo = _fclspace.GetInfo(body);
-        _AddBody(body, pinfo, _ensureBodiesCollisionObjectsCache, _linkEnableStatesBitmasks, false);
         KinBodyCache& cache = _vecCachedBodies.at(bodyIndex);
+        // The entry can still hold the collision objects of a body that was destroyed without RemoveBody being called.
+        // They are freed when the entry is replaced below, so unregister them from the manager first.
+        for (const CollisionObjectPtr& pcolObj : cache.vcolobjs) {
+            if (!!pcolObj) {
+                pmanager->unregisterObject(pcolObj.get());
+            }
+        }
+        _AddBody(body, pinfo, _ensureBodiesCollisionObjectsCache, _linkEnableStatesBitmasks, false);
         cache.SetBodyData(pbody, pinfo, _linkEnableStatesBitmasks);
         cache.vcolobjs.swap(_ensureBodiesCollisionObjectsCache);
     }
