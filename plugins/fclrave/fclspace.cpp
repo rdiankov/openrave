@@ -2,6 +2,7 @@
 
 #include "fclspace.h"
 #include <fcl/container.h>
+#include <exception>
 
 namespace fclrave {
 
@@ -189,8 +190,7 @@ FCLSpace::FCLKinBodyInfoPtr FCLSpace::InitKinBody(KinBodyConstPtr pbody, FCLKinB
     pinfo->nLastStamp = pbody->GetUpdateStamp() - 1;
     pinfo->nLastLinkReloadStamp = pbody->GetUpdateStamp() - 1;
 
-    ReloadKinBodyLinks(pbody, pinfo);
-
+    // register before the reload, which can throw, so an info whose reload failed still hears about later changes
     pinfo->_geometrycallback = pbody->RegisterChangeCallback(KinBody::Prop_LinkGeometry, boost::bind(&FCLSpace::_ResetCurrentGeometryCallback,boost::bind(&OpenRAVE::utils::sptr_from<FCLSpace>, weak_space()),boost::weak_ptr<FCLKinBodyInfo>(pinfo)));
     pinfo->_geometrygroupcallback = pbody->RegisterChangeCallback(KinBody::Prop_LinkGeometryGroup, boost::bind(&FCLSpace::_ResetGeometryGroupsCallback,boost::bind(&OpenRAVE::utils::sptr_from<FCLSpace>, weak_space()),boost::weak_ptr<FCLKinBodyInfo>(pinfo)));
     pinfo->_linkenablecallback = pbody->RegisterChangeCallback(KinBody::Prop_LinkEnable, boost::bind(&FCLSpace::_ResetLinkEnableCallback, boost::bind(&OpenRAVE::utils::sptr_from<FCLSpace>, weak_space()), boost::weak_ptr<FCLKinBodyInfo>(pinfo)));
@@ -198,6 +198,8 @@ FCLSpace::FCLKinBodyInfoPtr FCLSpace::InitKinBody(KinBodyConstPtr pbody, FCLKinB
 
     pinfo->_bodyAttachedCallback = pbody->RegisterChangeCallback(KinBody::Prop_BodyAttached, boost::bind(&FCLSpace::_ResetAttachedBodyCallback, boost::bind(&OpenRAVE::utils::sptr_from<FCLSpace>, weak_space()), boost::weak_ptr<FCLKinBodyInfo>(pinfo)));
     pinfo->_bodyremovedcallback = pbody->RegisterChangeCallback(KinBody::Prop_BodyRemoved, boost::bind(&FCLSpace::RemoveUserData, boost::bind(&OpenRAVE::utils::sptr_from<FCLSpace>, weak_space()), boost::bind(&OpenRAVE::utils::sptr_from<const KinBody>, boost::weak_ptr<const KinBody>(pbody))));
+
+    ReloadKinBodyLinks(pbody, pinfo);
 
     const int envId = pbody->GetEnvironmentBodyIndex();
     const int maxEnvId = _penv->GetMaxEnvironmentBodyIndex();
@@ -274,7 +276,14 @@ bool FCLSpace::SetBodyGeometryGroup(KinBodyConstPtr pbody, const std::string& gr
         RAVELOG_VERBOSE_FORMAT("FCLSpace : creating geometry %s for kinbody %s (id = %d) (env = %d)", groupname%body.GetName()%bodyIndex%_penv->GetId());
         pinfo.reset(new FCLKinBodyInfo);
         pinfo->_geometrygroup = groupname;
-        InitKinBody(pbody, pinfo);
+        try {
+            InitKinBody(pbody, pinfo);
+        }
+        catch (...) {
+            // do not keep a half-built info for the next switch to pick up; it re-inits from scratch instead
+            cache.erase(groupname);
+            throw;
+        }
     }
     else {
         RAVELOG_VERBOSE_FORMAT("env=%s, switching to geometry %s for kinbody %s (id = %d)", _penv->GetNameId()%groupname%body.GetName()%bodyIndex);
@@ -355,11 +364,23 @@ std::string const& FCLSpace::GetBVHRepresentation() const {
 void FCLSpace::Synchronize()
 {
     // We synchronize only the initialized bodies, which differs from oderave
+    // a body that fails to synchronize must not keep the bodies after it stale, so rethrow only at the end
+    std::exception_ptr pfirstexception;
     for (const KinBodyConstPtr& pbody : _vecInitializedBodies) {
         if (!pbody) {
             continue;
         }
-        Synchronize(*pbody);
+        try {
+            Synchronize(*pbody);
+        }
+        catch (...) {
+            if (!pfirstexception) {
+                pfirstexception = std::current_exception();
+            }
+        }
+    }
+    if (!!pfirstexception) {
+        std::rethrow_exception(pfirstexception);
     }
 }
 
@@ -395,6 +416,7 @@ void FCLSpace::SynchronizeWithAttached(const KinBody &body)
 void FCLSpace::SynchronizeExcluded(const KinBodyConstPtr& pbodyexcluded)
 {
     // We synchronize only the initialized bodies, which differs from oderave
+    std::exception_ptr pfirstexception;
     for (const KinBodyConstPtr& pbody : _vecInitializedBodies) {
         if (!pbody) {
             continue;
@@ -402,7 +424,17 @@ void FCLSpace::SynchronizeExcluded(const KinBodyConstPtr& pbodyexcluded)
         if (pbody == pbodyexcluded) {
             continue;
         }
-        Synchronize(*pbody);
+        try {
+            Synchronize(*pbody);
+        }
+        catch (...) {
+            if (!pfirstexception) {
+                pfirstexception = std::current_exception();
+            }
+        }
+    }
+    if (!!pfirstexception) {
+        std::rethrow_exception(pfirstexception);
     }
 }
 
@@ -411,6 +443,10 @@ void FCLSpace::SynchronizeLink(const KinBody::Link &link)
     const KinBody &body = *link.GetParent();
     FCLKinBodyInfoPtr& pinfo = GetInfo(body);
     if( !pinfo ) {
+        return;
+    }
+    if( pinfo->vlinks.size() != body.GetLinks().size() ) {
+        _Synchronize(*pinfo, body); // a short vlinks has to be rebuilt before any of its links can be indexed
         return;
     }
     _SynchronizeLink(*pinfo, body, link.GetIndex());
@@ -661,15 +697,20 @@ void FCLSpace::_SynchronizeLink(FCLKinBodyInfo& info, const KinBody& body, int l
 void FCLSpace::_Synchronize(FCLKinBodyInfo& info, const KinBody& body)
 {
     //KinBodyPtr pbody = info.GetBody();
+    if( body.GetLinks().size() != info.vlinks.size() ) {
+        // a reload that threw part way leaves vlinks short, whatever the stamps say. Rebuild it rather than sync a
+        // subset of the links; if the reload throws again, the next call retries instead of going quiet
+        RAVELOG_WARN_FORMAT("env=%s, the current number of links in body '%s' are %d, and are not the same as the number cached links %d, so reloading them", _penv->GetNameId()%body.GetName()%body.GetLinks().size()%info.vlinks.size());
+        info.nGeometryUpdateStamp++;
+        info.nLastStamp = body.GetUpdateStamp() - 1; // the rebuilt links still have to be placed below
+        info.nLastLinkReloadStamp = body.GetUpdateStamp() - 1;
+        ReloadKinBodyLinks(body.shared_kinbody_const(), info.shared_from_this());
+    }
     if( info.nLastStamp != body.GetUpdateStamp()) {
-        info.nLastStamp = body.GetUpdateStamp();
-        if( body.GetLinks().size() != info.vlinks.size() ) {
-            throw OpenRAVE::OpenRAVEException(str(boost::format("env=%s, the current number of links in body '%s' are %d, and are not the same as the number cached links %d")%_penv->GetNameId()%body.GetName()%body.GetLinks().size()%info.vlinks.size()), OpenRAVE::ORE_InvalidState);
-        }
-
         for(size_t i = 0; i < body.GetLinks().size(); ++i) {
             _SynchronizeLink(info, body, i);
         }
+        info.nLastStamp = body.GetUpdateStamp();
 
         // Does this have any use ?
         // if( !!_synccallback ) {
