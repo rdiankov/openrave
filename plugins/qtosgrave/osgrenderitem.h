@@ -168,7 +168,9 @@ public:
         return _pbody;
     }
 
-    /// \brief gets the link from osg node
+    /// \brief gets the link that an osg node was loaded from.
+    ///
+    /// Safe without the environment lock. The link may have since been removed from the body, and is null once destroyed.
     KinBody::LinkPtr GetLinkFromOSG(OSGNodePtr plinknode) const;
 
     /// \brief gets the link from the index
@@ -176,7 +178,9 @@ public:
         return _veclinks.at(index).second;
     }
 
-    /// \brief gets the geom from osg node
+    /// \brief gets the geometry that an osg node was loaded from.
+    ///
+    /// Safe without the environment lock. The geometry may have since been removed from its link, and is null once destroyed.
     KinBody::Link::GeometryPtr GetGeomFromOSG(OSGNodePtr pgeomnode) const;
 
     /// \brief gets the geom from the index
@@ -235,6 +239,8 @@ protected:
     int _environmentid;        ///< _pbody->GetEnvironmentBodyIndex()
     std::vector<LinkNodes> _veclinks; ///< render items for each link, indexed same as links. The group's hierarchy mimics the kinematics hierarchy. For each pair, the first Group node is used for the hierarchy, the second node contains the transform with respect to the body's transform
     std::vector<std::vector<GeomNodes> > _vecgeoms; ///< render items for each link's geometries, indexed same as geometries.
+    std::vector<KinBody::LinkWeakPtr> _vLoadedLinks; ///< links that the nodes in _veclinks were loaded from, indexed the same.
+    std::vector<std::vector<boost::weak_ptr<KinBody::Geometry> > > _vLoadedGeometries; ///< geometries that the nodes in _vecgeoms were loaded from, indexed the same.
     bool bEnabled;
     bool bGrabbed, _bReload, _bDrawStateChanged;
     bool _bSceneGraphModified; ///< true if the OSG nodes were modified since the last PopSceneGraphModified

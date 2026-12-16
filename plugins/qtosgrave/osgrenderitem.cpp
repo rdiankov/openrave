@@ -310,6 +310,10 @@ void KinBodyItem::Load()
 
     _veclinks.resize(0);
     _vecgeoms.resize(_pbody->GetLinks().size());
+    // Picking runs on the GUI thread without the environment lock, so it maps nodes back through these rather than through the body.
+    // Geometries such as padding can be added or removed before the next reload, and a removed body can be destroyed at any time.
+    _vLoadedLinks.assign(_pbody->GetLinks().begin(), _pbody->GetLinks().end());
+    _vLoadedGeometries.resize(_pbody->GetLinks().size());
 
     Transform tbody = _pbody->GetTransform();
     Transform tbodyinv = tbody.inverse();
@@ -341,6 +345,7 @@ void KinBodyItem::Load()
         _veclinks.push_back(LinkNodes(posglinkroot, posglinktrans));
         size_t linkindex = itlink - _pbody->GetLinks().begin();
         _vecgeoms.at(linkindex).resize(0);
+        _vLoadedGeometries.at(linkindex).assign(porlink->GetGeometries().begin(), porlink->GetGeometries().end());
 
         for(size_t igeom = 0; igeom < porlink->GetGeometries().size(); ++igeom) {
             _vecgeoms[linkindex].push_back( GeomNodes(new osg::Group(), new osg::MatrixTransform()) );
@@ -1065,7 +1070,7 @@ KinBody::LinkPtr KinBodyItem::GetLinkFromOSG(OSGNodePtr plinknode) const
     for(size_t ilink = 0; ilink < _veclinks.size(); ++ilink) {
         search.apply(*_veclinks[ilink].second);
         if( search.IsFound() ) {
-            return _pbody->GetLinks().at(ilink);
+            return _vLoadedLinks.at(ilink).lock();
         }
     }
 
@@ -1079,7 +1084,7 @@ KinBody::Link::GeometryPtr KinBodyItem::GetGeomFromOSG(OSGNodePtr pgeomnode) con
         for(size_t igeom = 0; igeom < _vecgeoms.at(ilink).size(); ++igeom) {
             search.apply(*_vecgeoms[ilink][igeom].second);
             if( search.IsFound() ) {
-                return _pbody->GetLinks().at(ilink)->GetGeometries().at(igeom);
+                return _vLoadedGeometries.at(ilink).at(igeom).lock();
             }
         }
     }
