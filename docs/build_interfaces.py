@@ -52,7 +52,7 @@ Interface Types
 ---------------
 """
         interfaceinfo = {}
-        for type in InterfaceType.values.values():
+        for type in enum_to_dict(InterfaceType).values():
             interfaceinfo[type] = []
         for filename,info in plugininfo:
             dirname,libname = os.path.split(filename)

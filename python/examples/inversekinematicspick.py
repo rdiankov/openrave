@@ -41,13 +41,13 @@ import time
 import openravepy
 from openravepy import databases
 from openravepy import IkParameterizationType, IkParameterization, RaveCreateKinBody, raveLogInfo, raveLogWarn, IkFilterOptions
+from openravepy.openravepy_ext import enum_to_dict
 from numpy import array, zeros
 
 def main(env,options):
     "Main example code."
     if options.iktype is not None:
-        # cannot use .names due to python 2.5 (or is it boost version?)
-        for value,type in IkParameterization.Type.values.items():
+        for type in enum_to_dict(IkParameterization.Type).values():
             if type.name.lower() == options.iktype.lower():
                 iktype = type
                 break
@@ -162,7 +162,7 @@ def run(args=None):
     parser.add_option('--scene',action="store",type='string',dest='scene',default='data/lab1.env.xml',
                       help='Scene file to load (default=%default)')
     parser.add_option('--iktype', action='store',type='string',dest='iktype',default=None,
-                      help='The ik type to build the solver current types are: %s'%(', '.join(iktype.name for iktype in IkParameterization.Type.values.values())))
+                      help='The ik type to build the solver current types are: %s'%(', '.join(enum_to_dict(IkParameterization.Type))))
     (options, leftargs) = parser.parse_args(args=args)
     OpenRAVEGlobalArguments.parseAndCreateThreadedUser(options,main,defaultviewer=True)
 

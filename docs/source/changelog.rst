@@ -3,6 +3,11 @@
 ChangeLog
 #########
 
+Version 0.176.9
+===============
+
+- Python helpers, examples, docs and tests: look up enum members through ``enum_to_dict`` instead of the Boost.Python-only ``names`` / ``values`` attributes, so they work with stock pybind11 enums as well.
+
 Version 0.176.8
 ===============
 
