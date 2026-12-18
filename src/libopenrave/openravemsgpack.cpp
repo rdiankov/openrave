@@ -345,6 +345,13 @@ void OpenRAVE::MsgPack::ParseMsgPack(rapidjson::Document& d, const void* data, s
     unpacked.get().convert(d);
 }
 
+void OpenRAVE::MsgPack::ParseMsgPack(rapidjson::Document& d, const void* data, size_t size, size_t& offset)
+{
+    msgpack::unpacked unpacked;
+    msgpack::unpack(unpacked, (const char*)data, size, offset);
+    unpacked.get().convert(d);
+}
+
 void OpenRAVE::MsgPack::ParseMsgPack(rapidjson::Document& d, std::istream& is)
 {
     std::string str;
@@ -372,6 +379,11 @@ void OpenRAVE::MsgPack::ParseMsgPack(rapidjson::Document& d, const std::string& 
 }
 
 void OpenRAVE::MsgPack::ParseMsgPack(rapidjson::Document& d, const void* data, size_t size)
+{
+    throw OPENRAVE_EXCEPTION_FORMAT0("MsgPack support is not enabled", ORE_NotImplemented);
+}
+
+void OpenRAVE::MsgPack::ParseMsgPack(rapidjson::Document& d, const void* data, size_t size, size_t& offset)
 {
     throw OPENRAVE_EXCEPTION_FORMAT0("MsgPack support is not enabled", ORE_NotImplemented);
 }

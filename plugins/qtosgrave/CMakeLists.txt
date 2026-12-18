@@ -68,7 +68,12 @@ if (Qt5Gui_FOUND AND Qt5Core_FOUND AND Qt5Widgets_FOUND AND Qt5OpenGL_FOUND AND 
 
   set_target_properties(qtosgrave PROPERTIES COMPILE_FLAGS "${QTOSG_COMPILE_FLAGS} ${PLUGIN_COMPILE_FLAGS}" LINK_FLAGS "${QTOSG_LINK_FLAGS} ${PLUGIN_LINK_FLAGS}")
   install(TARGETS qtosgrave DESTINATION ${OPENRAVE_PLUGINS_INSTALL_DIR} COMPONENT ${COMPONENT_PREFIX}plugin-qtosgrave)
-  
+
+  # Regression test for destroying removed bodies without the environment lock. Not built by default; needs a display, e.g. xvfb-run -a.
+  add_executable(test_qtosgrave_removedbody EXCLUDE_FROM_ALL test_removedbody.cpp)
+  target_include_directories(test_qtosgrave_removedbody PRIVATE ${CMAKE_SOURCE_DIR}/src/libopenrave-core)
+  target_link_libraries(test_qtosgrave_removedbody PRIVATE boost_assertion_failed libopenrave-core)
+
   #if( MSVC )
   #  # have to install the DLLs
   #  install(DIRECTORY "${SOQT_LINK_DIRS}/" DESTINATION bin COMPONENT ${COMPONENT_PREFIX}plugin-qtcoinrave FILES_MATCHING PATTERN "*-${MSVC_PREFIX}-*.dll")

@@ -16,6 +16,7 @@
 
 #include "qtosg.h"
 #include "osgrenderitem.h"
+#include <unordered_set>
 #include <QLayout>
 #include <QComboBox>
 #include <QPushButton>
@@ -458,6 +459,11 @@ public:
 
     /// Reused across UpdateFromModel calls so that only changed body states are copied. Protected by _mutexUpdateModels
     std::vector<KinBody::BodyState> _vecPublishedBodyStates;
+
+    /// Bodies the viewer let go of while another thread could hold the environment lock. Destroying a body touches state shared
+    /// with the environment, so these are only released while the environment is locked. A set so that it stays bounded by the
+    /// number of distinct bodies however many updates miss the lock; hashed because it is refilled with every published body on each such update. Protected by _mutexUpdateModels
+    std::unordered_set<KinBodyPtr, boost::hash<KinBodyPtr> > _setBodiesPendingRelease;
 
     ViewGeometry _viewGeometryMode; ///< the visualization mode of the geometries
 

@@ -500,6 +500,9 @@ public:
     bool ExtractFirst(const rapidjson::Value& rEnvInfo, KinBodyPtr& ppbody, rapidjson::Document::AllocatorType& alloc)
     {
         _contextdesc = str(boost::format("env=%s, ExtractFirst, ")%_penv->GetNameId());
+        if (!rEnvInfo.IsObject()) {
+            throw OPENRAVE_EXCEPTION_FORMAT("The environment data needs to be a valid dictionary. Currently it is '%s'", orjson::DumpJson(rEnvInfo), ORE_InvalidArguments);
+        }
 
         // If remote URL is provided, start the process to download everything and load it into the json map
         if (IsDownloadingFromRemote()) {
@@ -532,6 +535,9 @@ public:
         }
 
         _contextdesc = str(boost::format("env=%s, ExtractOne, ")%_penv->GetNameId());
+        if (!rEnvInfo.IsObject()) {
+            throw OPENRAVE_EXCEPTION_FORMAT("The environment data needs to be a valid dictionary. Currently it is '%s'", orjson::DumpJson(rEnvInfo), ORE_InvalidArguments);
+        }
 
         // If remote URL is provided, start the process to download everything and load it into the json map
         if (IsDownloadingFromRemote()) {

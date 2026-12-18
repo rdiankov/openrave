@@ -36,6 +36,8 @@ OPENRAVE_API void DumpMsgPack(const rapidjson::Value& value, std::vector<char>& 
 OPENRAVE_API void ParseMsgPack(rapidjson::Document& d, const std::string& str);
 OPENRAVE_API void ParseMsgPack(rapidjson::Document& d, std::istream& is);
 OPENRAVE_API void ParseMsgPack(rapidjson::Document& d, const void* data, size_t size);
+/// \brief parses one object starting at offset, and advances offset past it, so the caller can detect trailing data
+OPENRAVE_API void ParseMsgPack(rapidjson::Document& d, const void* data, size_t size, size_t& offset);
 } // namespace MsgPack
 
 } // namespace OpenRAVE

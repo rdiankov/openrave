@@ -3,10 +3,48 @@
 ChangeLog
 #########
 
-Version 0.176.1
+Version 0.176.8
 ===============
 
 - ``openravepy_ext``: ``enum_to_dict`` returns only the enum members keyed by name (``__members__`` with pybind11, ``names`` with Boost.Python) instead of every non-dunder attribute of the enum type, and ``_tuple2enum`` no longer requires the Boost.Python-only ``values`` attribute, so unpickling enums such as ``IkParameterizationType`` works with pybind11 bindings.
+
+Version 0.176.7
+===============
+
+- ``InverseKinematicsModel``: use the ik type name (e.g. ``Transform6D``) instead of ``str()`` of the pybind11 enum (``IkParameterizationType.Transform6D``) in the ikfast solver name and the source, library and stats file names, so existing solver caches are found again.
+
+Version 0.176.6
+===============
+
+- JSON downloader: an http 200 response with an html Content-Type (such as a web application fallback page) is treated like a missing resource instead of being parsed as document data.
+- JSON downloader: a downloaded msgpack document with trailing bytes after the first object is rejected.
+- Add ``MsgPack::ParseMsgPack(d, data, size, offset)``, which reports where the first object ends.
+- ``ExtractOne`` and ``ExtractFirst`` throw ``ORE_InvalidArguments`` when the document is not an object, like ``ExtractAll``, instead of hitting a rapidjson assert.
+
+Version 0.176.5
+===============
+
+- fclrave: fix a crash on the next collision check after ``env.Reset()`` or after cloning into an existing environment. The cached collision managers are now cleared when the environment is destroyed, and the old collision objects of a body are unregistered from the manager before its cache entry is replaced.
+
+Version 0.176.4
+===============
+
+- qtosgrave: fix the HUD label text being stretched or squeezed after the viewer is resized.
+
+Version 0.176.3
+===============
+
+- ``RobotBase::Clone`` copies the infos of each connected body instead of sharing them with the original robot.
+
+Version 0.176.2
+===============
+
+- openravepy: ``env.Lock(timeout)`` releases the GIL while waiting for the environment after spinning up to 2ms with the GIL, same as ``env.Lock()``. Previously it kept the GIL, so a thread holding the environment and needing the GIL could not release it until the timeout, and other Python threads were blocked meanwhile.
+
+Version 0.176.1
+===============
+
+- Speed up ``KinBody::Release`` and removing a grabbed body from the environment when the grabber holds many bodies. The grab is looked up by environment body index instead of scanning all grabs, and the grabber's attached body list is searched without locking every entry.
 
 Version 0.176.0
 ===============
