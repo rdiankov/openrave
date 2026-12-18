@@ -21,6 +21,7 @@ test_ikfast.py is being synchronized with the ikfast version, so don't try to re
 from common_test_openrave import log
 from openravepy import Environment, IkParameterization, IkParameterizationType, RaveInitialize, RaveLoadPlugin, RaveDestroy, RaveCreateProblem, RaveSetDebugLevel, DebugLevel
 from openravepy import ikfast, databases
+from openravepy.openravepy_ext import enum_to_dict
 from optparse import OptionParser
 
 import nose, numpy, os, time, sys, logging, multiprocessing
@@ -76,11 +77,7 @@ def measurement(name,value):
 @nose.with_setup(setup_robotstats, teardown_robotstats)
 def robotstats(description,robotfilename,manipname, iktypestr,freeindices):
     global env, ikfastproblem, globalstats
-    iktype = None
-    for value,type in IkParameterizationType.values.items():
-        if type.name == iktypestr:
-            iktype = type
-            break
+    iktype = enum_to_dict(IkParameterizationType).get(iktypestr)
     with env:
         robot = env.ReadRobotURI(robotfilename,{'skipgeometry':'1'})
         env.Add(robot)
@@ -239,7 +236,7 @@ def parseoptions(args=None):
     else:
         iktypes = []
         for iktype in options.iktypes.split(','):
-            for value,type in IkParameterizationType.values.items():
+            for type in enum_to_dict(IkParameterizationType).values():
                 if type.name.lower() == iktype.lower():
                     iktypes.append(type)
                     break

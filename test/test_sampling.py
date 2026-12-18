@@ -22,8 +22,7 @@ class TestSampling(EnvironmentSetup):
         if sp is None:
             return
         
-        # for type in enum_to_dict(openravepy_int.SampleDataType).values():
-        for type in openravepy_int.SampleDataType.values.values():
+        for type in enum_to_dict(openravepy_int.SampleDataType).values():
             if sp.Supports(type):
                 for dim in [1,5]:
                     self.log.debug('name=%s, type=%s, dim=%d',samplername,type,dim)

@@ -261,7 +261,7 @@ def build(allstats,buildoptions,outputdir,env):
             robotxml += xml
             robotnames.append(robotname)
 
-    iktypes = ', '.join(iktype.name for iktype in IkParameterization.Type.values.values())
+    iktypes = ', '.join(enum_to_dict(IkParameterization.Type))
     text="""
 .. _robots:
 
