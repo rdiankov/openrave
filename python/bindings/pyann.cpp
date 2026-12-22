@@ -120,7 +120,7 @@ OPENRAVE_SHARED_PTR<ANNkd_tree>       init_from_list(object lst)
     BOOST_ASSERT(sizeof(ANNdist)==8 || sizeof(ANNdist)==4);
     BOOST_ASSERT(sizeof(ANNidx)==4);
 
-    const int dimension   = len(lst[0]);
+    const int dimension   = len(lst[py::to_object(0)]);
     const int npts        = len(lst);
     ANNpointArray dataPts = annAllocPts(npts, dimension);
 
@@ -195,7 +195,7 @@ py::tuple search_array(ANNkd_tree& kdtree, object qarray, int k, double eps, boo
         return py::make_tuple(py::empty_array_astype<int>(), py::empty_array_astype<ANNdist>());
     }
 
-    BOOST_ASSERT(len(qarray[0])==kdtree.theDim());
+    BOOST_ASSERT(len(qarray[py::to_object(0)])==kdtree.theDim());
     ANNpointManaged annq(kdtree.theDim());
 
 #ifdef USE_PYBIND11_PYTHON_BINDINGS
@@ -314,7 +314,7 @@ py::tuple k_fixed_radius_search_array(ANNkd_tree& kdtree, object qarray, double 
         return py::make_tuple(py::empty_array_astype<int>(), py::empty_array_astype<ANNdist>(), py::empty_array_astype<int>());
     }
 
-    BOOST_ASSERT(len(qarray[0])==kdtree.theDim());
+    BOOST_ASSERT(len(qarray[py::to_object(0)])==kdtree.theDim());
     ANNpointManaged annq(kdtree.theDim());
 #ifdef USE_PYBIND11_PYTHON_BINDINGS
     py::array_t<int> pykball(N);
