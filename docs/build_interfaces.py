@@ -51,8 +51,10 @@ if __name__ == "__main__":
 Interface Types
 ---------------
 """
+        # str() of an enum member differs between bindings, and 'probleminstance' is an alias of 'module'
+        interfacetypenames = {type: name for name, type in enum_to_dict(InterfaceType).items() if name != 'probleminstance'}
         interfaceinfo = {}
-        for type in enum_to_dict(InterfaceType).values():
+        for type in interfacetypenames:
             interfaceinfo[type] = []
         for filename,info in plugininfo:
             dirname,libname = os.path.split(filename)
@@ -65,13 +67,13 @@ Interface Types
                         print('failed to create %r %s'%(type,name))
                     else:
                         ititle = name + ' - ' + pluginname
-                        itext = '.. _%s-%s:\n\n'%(type,name.lower())
+                        itext = '.. _%s-%s:\n\n'%(interfacetypenames[type],name.lower())
                         itext += ititle + '\n' + '-'*len(ititle) + '\n\n'
-                        itext += ':Type: :ref:`interface-%s`\n\n'%(type)
+                        itext += ':Type: :ref:`interface-%s`\n\n'%(interfacetypenames[type])
                         itext += ':Plugin: :ref:`plugin-%s`\n\n'%(pluginname)
                         itext += interface.GetDescription() + '\n\n'
                         try:
-                            commandtext = interface.SendCommand('help label %s-%s-'%(type,name.lower()))
+                            commandtext = interface.SendCommand('help label %s-%s-'%(interfacetypenames[type],name.lower()))
                             if commandtext is not None:
                                 itext +=  ensure_str(commandtext)
                         except (openrave_exception,RuntimeError) as e:
@@ -80,17 +82,18 @@ Interface Types
                         interface = None # destroy
         
         sortedtypes = list(interfaceinfo.keys())
-        sortedtypes.sort(key=lambda x: str(x))
+        sortedtypes.sort(key=lambda x: interfacetypenames[x])
         for type in sortedtypes:
             descs = interfaceinfo[type]
             # sort by interface name (lowercase)
             descs.sort(key = lambda x: x[0].lower())
-            typedir = os.path.join(options.outdir,interfacesdir,str(type))
+            typename = interfacetypenames[type]
+            typedir = os.path.join(options.outdir,interfacesdir,typename)
             mkdir_recursive(typedir)
-            text += '.. _interface-%s:\n\n'%str(type) # link
-            text += str(type) + '\n' + '-'*len(str(type)) + '\n.. toctree::\n  :maxdepth: 1\n  \n'
+            text += '.. _interface-%s:\n\n'%typename # link
+            text += typename + '\n' + '-'*len(typename) + '\n.. toctree::\n  :maxdepth: 1\n  \n'
             for name,pluginname,itext in descs:
-                text += '  ' + interfacesdir + '/' + str(type) + '/' + name.lower() + '\n'
+                text += '  ' + interfacesdir + '/' + typename + '/' + name.lower() + '\n'
                 interfacefile = os.path.join(typedir,name.lower()+'.rst')
                 with open(interfacefile,'w') as f:
                     f.write(itext)
@@ -125,7 +128,7 @@ Plugins
             text += 'Offers: '
             for type,names in info.interfacenames:
                 for name in names:
-                    text += ':ref:`%s:%s <%s-%s>` '%(str(type),name,str(type),name.lower())
+                    text += ':ref:`%s:%s <%s-%s>` '%(interfacetypenames[type],name,interfacetypenames[type],name.lower())
             text += '\n\n'
             text += 'OpenRAVE Version: %s\n\n'%info.version
             if pluginname in coreplugins:
