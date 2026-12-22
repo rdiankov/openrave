@@ -70,20 +70,10 @@ jobs:
         sudo ninja install
         cd ../..
     - name: Install Pybind11
-      # Need patched version of pybind11:
-      #   File "/usr/local/lib/python3.11/site-packages/openravepy/_openravepy_/__main__.py", line 180, in main
-      #     for type in InterfaceType.values.values():
-      #         ^^^^^^^^^^^^^^^^^^^^
-      # AttributeError: type object 'openravepy._openravepy_.openravepy_int.InterfaceTy' has no attribute 'values'. Did you mean: 'value'?
       run: |
         set -e
-        git clone https://github.com/pybind/pybind11.git && mkdir pybind11/build
+        git clone --branch v3.1.0 --depth 1 https://github.com/pybind/pybind11.git && mkdir pybind11/build
         cd pybind11/build
-        # git remote add woody https://github.com/woodychow/pybind11.git
-        # git fetch woody
-        git remote add ciel https://github.com/cielavenir/pybind11.git
-        git fetch ciel
-        git checkout ciel/v2.13_ty
 
         cmake .. -GNinja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DPYBIND11_TEST=OFF -DPythonLibsNew_FIND_VERSION=3
         ninja -j4
