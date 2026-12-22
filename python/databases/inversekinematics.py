@@ -145,7 +145,7 @@ __license__ = 'Apache License, Version 2.0'
 
 from numpy import array, float64, double, pi, sqrt, eye, cross, dot, linalg, reshape, mean, median, mod, random, sum, abs, all
 
-from ..openravepy_ext import RobotStateSaver
+from ..openravepy_ext import RobotStateSaver, enum_to_dict
 from ..openravepy_int import RaveCreateModule, RaveCreateIkSolver, IkParameterization, IkParameterizationType, RaveFindDatabaseFile, RaveDestroy, Environment, openravepyCompilerVersion, IkFilterOptions, KinBody, normalizeAxisRotation, quatFromRotationMatrix, RaveGetDefaultViewerType
 from . import DatabaseGenerator
 from ..misc import relpath, TSP
@@ -1129,7 +1129,7 @@ class InverseKinematicsModel(DatabaseGenerator):
         parser.add_option('--ipython', '-i',action="store_true",dest='ipython',default=False,
                           help='if true will drop into the ipython interpreter right before ikfast is called')
         parser.add_option('--iktype', action='store',type='string',dest='iktype',default=None,
-                          help='The ik type to build the solver current types are: %s'%(', '.join(iktype.name for iktype in IkParameterizationType.values.values() if not int(iktype) & IkParameterizationType.VelocityDataBit )))
+                          help='The ik type to build the solver current types are: %s'%(', '.join(name for name, iktype in enum_to_dict(IkParameterizationType).items() if not iktype & IkParameterizationType.VelocityDataBit)))
         parser.add_option('--filepermissions', action='store',type='int',dest='filepermissions',default=-1,
                           help='The desired permissions for saving the iksolver files and directories')
         return parser
@@ -1140,8 +1140,7 @@ class InverseKinematicsModel(DatabaseGenerator):
             parser = InverseKinematicsModel.CreateOptionParser()
         (options, leftargs) = parser.parse_args(args=args)
         if options.iktype is not None:
-            # cannot use .names due to python 2.5 (or is it boost version?)
-            for value,type in IkParameterizationType.values.items():
+            for type in enum_to_dict(IkParameterizationType).values():
                 if type.name.lower() == options.iktype.lower():
                     iktype = type
                     break

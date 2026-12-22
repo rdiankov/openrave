@@ -79,7 +79,7 @@ def main():
                       help='Specify openravescheme for external reference.')
     parser.add_option('--listinterfaces', action="store",type='string',dest='listinterfaces',default=None,
                       help='List the provided interfaces of a particular type from all plugins.' 
-                      # Possible values are: %s.'%(', '.join(type.name for type in InterfaceType.values.values()))
+                      # Possible values are: %s.'%(', '.join(enum_to_dict(InterfaceType)))
                       )
     parser.add_option('--listplugins', action="store_true",dest='listplugins',default=False,
                       help='List all plugins and the interfaces they provide.')
@@ -164,10 +164,12 @@ def main():
         if options.listinterfaces is not None or options.listplugins:
             level = DebugLevel.Error
         RaveInitialize(True,level=level)
+        # str() of an enum member differs between bindings, and 'probleminstance' is an alias of 'module'
+        interfacetypenames = {type: name for name, type in enum_to_dict(InterfaceType).items() if name != 'probleminstance'}
         if options.listinterfaces is not None:
             interfaces = RaveGetLoadedInterfaces()
             for type,names in interfaces.items():
-                if options.listinterfaces.lower() == str(type).lower():
+                if options.listinterfaces.lower() == interfacetypenames[type].lower():
                     for name in names:
                         print(name)
                     break
@@ -177,14 +179,14 @@ def main():
         if options.listplugins:
             plugins = RaveGetPluginInfo()
             interfacenames = dict()
-            for type in InterfaceType.values.values():
+            for type in interfacetypenames:
                 interfacenames[type] = []
             for pluginname,info in plugins:
                 for type,names in info.interfacenames:
                     interfacenames[type] += [(n,pluginname) for n in names]
             print('Number of plugins: %d'%len(plugins))
             for type,names in interfacenames.items():
-                print('%s: %d'%(str(type),len(names)))
+                print('%s: %d'%(interfacetypenames[type],len(names)))
                 names.sort()
                 for interfacename,pluginname in names:
                     print('  %s - %s'%(interfacename,pluginname))

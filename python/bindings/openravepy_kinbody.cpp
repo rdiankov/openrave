@@ -4211,7 +4211,7 @@ int PyKinBody::CheckGrabbedInfo(PyKinBodyPtr pbody, object pylink, object linkst
     }
     std::set<std::string> setlinkstoignoreString;
     if( !IS_PYTHONOBJECT_NONE(linkstoignore) && len(linkstoignore) > 0 ) {
-        OPENRAVE_ASSERT_OP(IS_PYTHONOBJECT_STRING(object(linkstoignore[0])), ==, true);
+        OPENRAVE_ASSERT_OP(IS_PYTHONOBJECT_STRING(object(linkstoignore[py::to_object(0)])), ==, true);
         // linkstoignore is a list of link names
         setlinkstoignoreString = ExtractSet<std::string>(linkstoignore);
     }
@@ -4764,7 +4764,7 @@ public:
         r.assigned_power_rating = py::extract<dReal>(state[1]);
         r.max_speed = py::extract<dReal>(state[2]);
         r.no_load_speed = py::extract<dReal>(state[3]);
-        r.stall_torque = py::extract<dReal>(state[4][0]);
+        r.stall_torque = py::extract<dReal>(state[4][py::to_object(0)]);
         r.max_instantaneous_torque = py::extract<dReal>(state[4][py::to_object(1)]);
         r.nominal_speed_torque_points = py::list(state[5][py::to_object(0)]);
         r.max_speed_torque_points = py::list(state[5][py::to_object(1)]);
