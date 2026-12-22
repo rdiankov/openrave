@@ -310,6 +310,10 @@ void KinBodyItem::Load()
 
     _veclinks.resize(0);
     _vecgeoms.resize(_pbody->GetLinks().size());
+    // Picking runs on the GUI thread without the environment lock, so it maps nodes back through these rather than through the body.
+    // Geometries such as padding can be added or removed before the next reload, and a removed body can be destroyed at any time.
+    _vLoadedLinks.assign(_pbody->GetLinks().begin(), _pbody->GetLinks().end());
+    _vLoadedGeometries.resize(_pbody->GetLinks().size());
 
     Transform tbody = _pbody->GetTransform();
     Transform tbodyinv = tbody.inverse();
@@ -341,6 +345,7 @@ void KinBodyItem::Load()
         _veclinks.push_back(LinkNodes(posglinkroot, posglinktrans));
         size_t linkindex = itlink - _pbody->GetLinks().begin();
         _vecgeoms.at(linkindex).resize(0);
+        _vLoadedGeometries.at(linkindex).assign(porlink->GetGeometries().begin(), porlink->GetGeometries().end());
 
         for(size_t igeom = 0; igeom < porlink->GetGeometries().size(); ++igeom) {
             _vecgeoms[linkindex].push_back( GeomNodes(new osg::Group(), new osg::MatrixTransform()) );
@@ -817,6 +822,11 @@ void KinBodyItem::_PrintNodeFeatures(OSGNodePtr node)
 //    return normals;
 //}
 
+bool KinBodyItem::_IsBodyInEnvironment() const
+{
+    return !!_pbody && _pbody->GetEnv()->GetBodyFromEnvironmentBodyIndex(_environmentid) == _pbody;
+}
+
 void KinBodyItem::_HandleGeometryChangedCallback()
 {
     _bReload = true;
@@ -858,7 +868,8 @@ bool KinBodyItem::UpdateFromOSG()
     }
 
     boost::shared_ptr<EnvironmentLock> lockenv = LockEnvironmentWithTimeout(_pbody->GetEnv(), 50000);
-    if( !!lockenv ) {
+    // A removed body belongs to whoever removed it, so the viewer must not write to it.
+    if( !!lockenv && _IsBodyInEnvironment() ) {
         _pbody->SetLinkTransformations(vtrans,_vjointvalues);
         _pbody->GetLinkTransformations(_vtrans,_vjointvalues);
     }
@@ -894,21 +905,21 @@ bool KinBodyItem::UpdateFromModel()
         if( !lockenv ) {
             return false;
         }
+
+        // Check before reading anything from the body, since a removed body can be modified or destroyed by its owner without the environment lock.
+        if( !_IsBodyInEnvironment() ) {
+            _pbody.reset();
+            return false;
+        }
+
         if( _bReload || _bDrawStateChanged ) {
             Load();
         }
         else {
             _osgdata->setName(_pbody->GetName());
         }
-
-        // make sure the body is still present!
-        if( _pbody->GetEnv()->GetBodyFromEnvironmentBodyIndex(_environmentid) == _pbody ) {
-            _pbody->GetLinkTransformations(_vtrans, _vjointvalues);
-            _pbody->GetDOFValues(vjointvalues);
-        }
-        else {
-            _pbody.reset();
-        }
+        _pbody->GetLinkTransformations(_vtrans, _vjointvalues);
+        _pbody->GetDOFValues(vjointvalues);
     }
 
     return UpdateFromModel(vjointvalues,vtrans);
@@ -925,6 +936,12 @@ bool KinBodyItem::UpdateFromModel(const vector<dReal>& vjointvalues, const vecto
     if( _bReload || _bDrawStateChanged ) {
         EnvironmentLock lockenv(_pbody->GetEnv()->GetMutex());
         if( !!lockenv ) {
+            // The published state this update came from can be stale and still list a removed body.
+            // Its owner can modify or destroy a removed body without the environment lock, so it must not be loaded.
+            // The item is dropped once the published state catches up.
+            if( !_IsBodyInEnvironment() ) {
+                return false;
+            }
             if( _bReload || _bDrawStateChanged ) {
                 Load();
                 _bSceneGraphModified = true;
@@ -1009,7 +1026,8 @@ void KinBodyItem::SetCropContainerMarginsVisible(const std::string& linkName, co
             _visibleCropContainerMargins.erase(linkGeometryNames);
             _cropContainerMarginsLabel = nullptr;
         }
-        Load();
+        // Reloading reads the body, so defer it to the next update, which holds the environment lock and checks the body is still present.
+        _bDrawStateChanged = true;
     }
     else if (cropContainerMarginsType == "cropContainerEmptyMargins") {
         if (visible) {
@@ -1018,7 +1036,7 @@ void KinBodyItem::SetCropContainerMarginsVisible(const std::string& linkName, co
             _visibleCropContainerEmptyMargins.erase(linkGeometryNames);
             _cropContainerEmptyMarginsLabel = nullptr;
         }
-        Load();
+        _bDrawStateChanged = true;
     }
 }
 
@@ -1052,7 +1070,7 @@ KinBody::LinkPtr KinBodyItem::GetLinkFromOSG(OSGNodePtr plinknode) const
     for(size_t ilink = 0; ilink < _veclinks.size(); ++ilink) {
         search.apply(*_veclinks[ilink].second);
         if( search.IsFound() ) {
-            return _pbody->GetLinks().at(ilink);
+            return _vLoadedLinks.at(ilink).lock();
         }
     }
 
@@ -1066,7 +1084,7 @@ KinBody::Link::GeometryPtr KinBodyItem::GetGeomFromOSG(OSGNodePtr pgeomnode) con
         for(size_t igeom = 0; igeom < _vecgeoms.at(ilink).size(); ++igeom) {
             search.apply(*_vecgeoms[ilink][igeom].second);
             if( search.IsFound() ) {
-                return _pbody->GetLinks().at(ilink)->GetGeometries().at(igeom);
+                return _vLoadedGeometries.at(ilink).at(igeom).lock();
             }
         }
     }
