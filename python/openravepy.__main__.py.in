@@ -54,6 +54,7 @@ except ImportError:
 
 from openravepy import *
 from openravepy.misc import OpenRAVEGlobalArguments
+from openravepy.openravepy_ext import enum_to_dict
 
 def vararg_callback(option, opt_str, value, parser):
     assert value is None
@@ -79,7 +80,7 @@ def main():
                       help='Specify openravescheme for external reference.')
     parser.add_option('--listinterfaces', action="store",type='string',dest='listinterfaces',default=None,
                       help='List the provided interfaces of a particular type from all plugins.' 
-                      # Possible values are: %s.'%(', '.join(type.name for type in InterfaceType.values.values()))
+                      # Possible values are: %s.'%(', '.join(enum_to_dict(InterfaceType)))
                       )
     parser.add_option('--listplugins', action="store_true",dest='listplugins',default=False,
                       help='List all plugins and the interfaces they provide.')
@@ -177,7 +178,7 @@ def main():
         if options.listplugins:
             plugins = RaveGetPluginInfo()
             interfacenames = dict()
-            for type in InterfaceType.values.values():
+            for type in enum_to_dict(InterfaceType).values():
                 interfacenames[type] = []
             for pluginname,info in plugins:
                 for type,names in info.interfacenames:

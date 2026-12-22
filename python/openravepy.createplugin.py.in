@@ -69,8 +69,10 @@ def main():
     interface_tests_py = ''
     CreateInterfaceValidated = ''
     GetPluginAttributesValidated = ''
-    for type in InterfaceType.values.values():
-        name = str(type).lower()
+    for typeKey, type in enum_to_dict(InterfaceType).items():
+        if typeKey == 'probleminstance':
+            continue
+        name = typeKey.lower()
         typename = interface_classmapping[type][0]
         classname = interface_classmapping[type][1]
         for interfacename in getattr(options,name):
