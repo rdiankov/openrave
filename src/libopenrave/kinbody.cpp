@@ -100,6 +100,65 @@ protected:
     boost::function<void()> _fn;
 };
 
+/// \brief Collect the distinct safety geometry group names across the given links whose name starts with the given prefix.
+///
+/// \param[in] vlinks : links to scan.
+/// \param[out] vGroupNames : receives the matching safety geometry group names, deduplicated.
+static void _GetGeometryGroupNamesInLinks(const std::vector<KinBody::LinkPtr>& vlinks, std::vector<std::string>& vGroupNames)
+{
+    vGroupNames.clear();
+    FOREACHC(itlink, vlinks) {
+        // also enumerate the safety geometry groups so that callers (e.g. collision checkers) see all groups
+        FOREACHC(itExtraGeom, (*itlink)->GetInfo()._mapExtraGeometriesSafety) {
+            if( (std::find(vGroupNames.begin(), vGroupNames.end(), itExtraGeom->first) == vGroupNames.end()) ) {
+                vGroupNames.push_back(itExtraGeom->first);
+            }
+        }
+    }
+}
+
+/// \brief throws ORE_InvalidState if a geometry group name is stored as a safety group on one link and as a
+///        non-safety group on another link of the same body.
+///
+/// LinkInfo::CheckExtraGeometryGroupConflict enforces the invariant within one link, but a geometry group is
+/// consumed body-wide (e.g. by a safety geometry collision checker resolving the group on every link), so the same
+/// group name must not be classified differently by different links.
+static void _CheckExtraGeometryGroupConflictAcrossLinks(const KinBody& body)
+{
+    // collect the safety geometry group names used by any link, remembering one carrier link per name for the error message
+    std::map<std::string, std::string> mapSafetyGroupNameToLinkName;
+    for(const KinBody::LinkPtr& plink : body.GetLinks()) {
+        for(const std::pair<const std::string, std::vector<KinBody::GeometryInfoPtr> >& groupPair : plink->GetInfo()._mapExtraGeometriesSafety) {
+            mapSafetyGroupNameToLinkName.emplace(groupPair.first, plink->GetName());
+        }
+    }
+    if( mapSafetyGroupNameToLinkName.empty() ) {
+        return;
+    }
+    for(const KinBody::LinkPtr& plink : body.GetLinks()) {
+        for(const std::pair<const std::string, std::string>& namePair : mapSafetyGroupNameToLinkName) {
+            if( plink->GetInfo()._mapExtraGeometries.find(namePair.first) != plink->GetInfo()._mapExtraGeometries.end() ) {
+                throw OPENRAVE_EXCEPTION_FORMAT(_("body '%s': geometry group '%s' is a safety geometry group on link '%s' but a non-safety geometry group on link '%s'; a geometry group cannot mix safety and non-safety geometry"), body.GetName()%namePair.first%namePair.second%plink->GetName(), ORE_InvalidState);
+            }
+        }
+    }
+}
+
+void KinBody::_CheckExtraGeometryGroupConflictWithOtherLinks(int excludeLinkIndex, const std::string& groupName, bool bSafetyGroup) const
+{
+    for(const LinkPtr& plink : _veclinks) {
+        if( plink->GetIndex() == excludeLinkIndex ) {
+            continue;
+        }
+        const KinBody::LinkInfo& linkInfo = plink->GetInfo();
+        const std::map<std::string, std::vector<GeometryInfoPtr> >& mapConflicting = bSafetyGroup ? linkInfo._mapExtraGeometries : linkInfo._mapExtraGeometriesSafety;
+        if( mapConflicting.find(groupName) != mapConflicting.end() ) {
+            throw OPENRAVE_EXCEPTION_FORMAT(_("body '%s': cannot store %s geometry group '%s' since link '%s' already stores it as a %s geometry group; a geometry group cannot mix safety and non-safety geometry"),
+                                            GetName()%(bSafetyGroup ? "safety" : "non-safety")%groupName%plink->GetName()%(bSafetyGroup ? "non-safety" : "safety"), ORE_InvalidState);
+        }
+    }
+}
+
 /// \brief check validity of mesh collision indices. if invalid, throw.
 /// \param[in] vertices, indices : coming from TriMesh
 /// \param[in] name, id, type : coming from GeometryInfo. used for exception message.
@@ -736,8 +795,10 @@ void KinBody::SetLinkGroupGeometries(const std::string& geomname, const std::vec
             _CheckValidityOfMeshCollisionIndices(geometry._meshcollision.vertices, geometry._meshcollision.indices, geometry._name, geometry._id, geometry._type, __FUNCTION__);
         }
     }
+    _CheckExtraGeometryGroupConflictWithOtherLinks(-1, geomname, /*bSafetyGroup*/ false); // validate before mutating so that a rejected group is not stored
     FOREACH(itlink, _veclinks) {
         Link& link = **itlink;
+        link._info.CheckExtraGeometryGroupConflict(geomname, /*bSafetyGroup*/ false);
         std::map< std::string, std::vector<KinBody::GeometryInfoPtr> >::iterator it = link._info._mapExtraGeometries.insert(make_pair(geomname,std::vector<KinBody::GeometryInfoPtr>())).first;
         const std::vector<KinBody::GeometryInfoPtr>& geometries = linkgeometries.at(link.GetIndex());
         it->second.resize(geometries.size());
@@ -794,6 +855,11 @@ void KinBody::_InitWithInitialLinks(const std::vector<LinkInfoT>& linkInfos)
         const bool isLinkNameUnique = existingLinkNames.emplace(info._name).second;
         if (!isLinkNameUnique) {
             throw OPENRAVE_EXCEPTION_FORMAT(_("link '%s' is declared more than once in body '%s', uri is '%s'"), info._name%GetName()%GetURI(), ORE_InvalidArguments);
+        }
+
+        // the incoming LinkInfo is user-constructed, so both extra geometry maps could carry the same group name.
+        for (const std::pair<const std::string, std::vector<GeometryInfoPtr> >& safetyGroupPair : info._mapExtraGeometriesSafety) {
+            info.CheckExtraGeometryGroupConflict(safetyGroupPair.first, /*bSafetyGroup*/ true);
         }
 
         // Initialize the link from the associated info and add to our list of links
@@ -5296,6 +5362,8 @@ void KinBody::_ComputeInternalInformation()
     std::string selfgroup("self");
     FOREACH(itlink, _veclinks) {
         if( (*itlink)->_info._mapExtraGeometries.find(selfgroup) == (*itlink)->_info._mapExtraGeometries.end() ) {
+            // the "self" group is auto-generated into the non-safety map, so a user-defined safety group with the same name cannot coexist.
+            (*itlink)->_info.CheckExtraGeometryGroupConflict(selfgroup, /*bSafetyGroup*/ false);
             std::vector<GeometryInfoPtr> vgeoms;
             FOREACH(itgeom, (*itlink)->_vGeometries) {
                 vgeoms.push_back(GeometryInfoPtr(new GeometryInfo((*itgeom)->GetInfo())));
@@ -5303,6 +5371,8 @@ void KinBody::_ComputeInternalInformation()
             (*itlink)->_info._mapExtraGeometries.insert(make_pair(selfgroup, vgeoms));
         }
     }
+
+    _CheckExtraGeometryGroupConflictAcrossLinks(*this);
 
     _bAreAllJoints1DOFAndNonCircular = true;
     for (size_t ijoint = 0; ijoint < _vecjoints.size(); ++ijoint) {
@@ -5941,6 +6011,19 @@ void KinBody::Clone(InterfaceBaseConstPtr preference, int cloningoptions)
             }
             newlink._info._mapExtraGeometries = newMapExtraGeometries;
         }
+        {
+            // deep copy safety extra geometries as well
+            std::map< std::string, std::vector<GeometryInfoPtr> > newMapExtraGeometriesSafety;
+            for (const std::pair<const std::string, std::vector<GeometryInfoPtr> >& keyValue : newlink._info._mapExtraGeometriesSafety) {
+                std::vector<GeometryInfoPtr> newvalues;
+                newvalues.reserve(keyValue.second.size());
+                for (const GeometryInfoPtr& geomInfoPtr : keyValue.second) {
+                    newvalues.push_back(GeometryInfoPtr(new GeometryInfo(*geomInfoPtr)));
+                }
+                newMapExtraGeometriesSafety[keyValue.first] = newvalues;
+            }
+            newlink._info._mapExtraGeometriesSafety = newMapExtraGeometriesSafety;
+        }
 
         _veclinks.push_back(pnewlink);
         _vLinkTransformPointers.push_back(&newlink._info._t);
@@ -6207,7 +6290,7 @@ void KinBody::_PostprocessChangedParameters(uint32_t parameters)
         _ComputeInternalInformation();
     }
     // do not change hash if geometry changed!
-    if( !!(parameters & (Prop_LinkDynamics|Prop_LinkGeometry|Prop_JointMimic)) ) {
+    if( !!(parameters & (Prop_LinkDynamics|Prop_LinkGeometry|Prop_LinkSafetyGeometryGroup|Prop_JointMimic)) ) { // Prop_LinkSafetyGeometryGroup: only safety geometry groups are folded into the hash, so non-safety group changes do not invalidate it
         __hashKinematicsGeometryDynamics.resize(0);
     }
 

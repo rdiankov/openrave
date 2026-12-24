@@ -139,6 +139,7 @@ public:
     py::dict _mapIntParameters;
     py::dict _mapStringParameters;
     py::dict _mapExtraGeometries;
+    py::dict _mapExtraGeometriesSafety;
     object _vForcedAdjacentLinks = py::list();
     py::object _readableInterfaces = py::none_();
     bool _bStatic = false;
@@ -358,6 +359,7 @@ public:
     bool IsEnabled() const;
     bool SetVisible(bool visible);
     bool IsVisible() const;
+    bool SetSafetyGeometriesVisible(bool visible, const std::string& groupname=std::string());
     bool IsStatic() const;
     void SetIgnoreSelfCollision(bool bIgnore);
     bool IsSelfCollisionIgnored() const;
@@ -414,6 +416,8 @@ public:
     py::list GetGeometriesFromGroup(const std::string& name);
 
     void SetGroupGeometries(const std::string& name, object ogeometryinfos);
+
+    void SetSafetyGroupGeometries(const std::string& name, object ogeometryinfos);
 
     int GetGroupNumGeometries(const std::string& geomname);
 

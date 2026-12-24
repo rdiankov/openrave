@@ -24,6 +24,7 @@ void KinBody::LinkInfo::Reset()
 {
     _vgeometryinfos.clear();
     _mapExtraGeometries.clear();
+    _mapExtraGeometriesSafety.clear();
     _id.clear();
     _name.clear();
     _t = Transform();
@@ -117,12 +118,31 @@ int KinBody::LinkInfo::Compare(const LinkInfo& rhs, int linkCompareOptions, dRea
     return 0;
 }
 
+void KinBody::LinkInfo::CheckExtraGeometryGroupConflict(const std::string& groupname, bool bSafetyGroup) const
+{
+    if( bSafetyGroup && groupname.empty() ) {
+        // the empty name means the active geometries and the default collision checker, so a safety group with it would never be checked
+        throw OPENRAVE_EXCEPTION_FORMAT(_("cannot store a safety geometry group with an empty name for link '%s' (id '%s'): the empty name is reserved for the active geometries"), _name%_id, ORE_InvalidArguments);
+    }
+    // a group name must live in at most one of the safety / non-safety maps: a group (and therefore a
+    // collision checker that uses it) cannot mix safety and non-safety geometry.
+    const std::map<std::string, std::vector<GeometryInfoPtr> >& mapConflicting = bSafetyGroup ? _mapExtraGeometries : _mapExtraGeometriesSafety;
+    if( mapConflicting.find(groupname) != mapConflicting.end() ) {
+        throw OPENRAVE_EXCEPTION_FORMAT(_("cannot store %s geometry group '%s' for link '%s' (id '%s'): a %s geometry group with the same name already exists; a geometry group cannot mix safety and non-safety geometry"), (bSafetyGroup ? "safety" : "non-safety")%groupname%_name%_id%(bSafetyGroup ? "non-safety" : "safety"), ORE_InvalidArguments);
+    }
+}
+
 void KinBody::LinkInfo::ConvertUnitScale(dReal fUnitScale)
 {
     FOREACH(itgeometry, _vgeometryinfos) {
         (*itgeometry)->ConvertUnitScale(fUnitScale);
     }
     FOREACH(itextra, _mapExtraGeometries) {
+        FOREACH(itgeometry, itextra->second) {
+            (*itgeometry)->ConvertUnitScale(fUnitScale);
+        }
+    }
+    FOREACH(itextra, _mapExtraGeometriesSafety) {
         FOREACH(itgeometry, itextra->second) {
             (*itgeometry)->ConvertUnitScale(fUnitScale);
         }
@@ -212,24 +232,34 @@ void KinBody::LinkInfo::SerializeJSON(rapidjson::Value &value, rapidjson::Docume
         value.AddMember("readableInterfaces", std::move(rReadableInterfaces), allocator);
     }
 
-    // if(_mapExtraGeometries.size() > 0 ) {
-    //     rapidjson::Value extraGeometriesValue;
-    //     extraGeometriesValue.SetObject();
-    //     FOREACHC(im, _mapExtraGeometries) {
-    //         rapidjson::Value geometriesValue;
-    //         geometriesValue.SetArray();
-    //         FOREACHC(iv, im->second){
-    //             if(!!(*iv))
-    //             {
-    //                 rapidjson::Value geometryValue;
-    //                 (*iv)->SerializeJSON(geometryValue, allocator);
-    //                 geometriesValue.PushBack(geometryValue, allocator);
-    //             }
-    //         }
-    //         extraGeometriesValue.AddMember(rapidjson::Value(im->first.c_str(), allocator).Move(), geometriesValue, allocator);
-    //     }
-    //     value.AddMember("extraGeometries", extraGeometriesValue, allocator);
-    // }
+    // Serialize the safety geometry groups (stored in _mapExtraGeometriesSafety).
+    // Non-safety extra geometry groups (_mapExtraGeometries) are intentionally not serialized here.
+    if(_mapExtraGeometriesSafety.size() > 0 ) {
+        rapidjson::Value safetyGeometryGroupsValue;
+        safetyGeometryGroupsValue.SetArray();
+        FOREACHC(im, _mapExtraGeometriesSafety) {
+            rapidjson::Value geometriesValue;
+            geometriesValue.SetArray();
+            FOREACHC(iv, im->second){
+                if(!!(*iv))
+                {
+                    rapidjson::Value geometryValue;
+                    (*iv)->SerializeJSON(geometryValue, allocator, fUnitScale, options);
+                    geometriesValue.PushBack(geometryValue, allocator);
+                }
+            }
+            if( geometriesValue.Size() > 0 ) {
+                rapidjson::Value safetyGeometryGroupValue(rapidjson::kObjectType);
+                safetyGeometryGroupValue.AddMember("id", rapidjson::Value(im->first.c_str(), allocator).Move(), allocator);
+                safetyGeometryGroupValue.AddMember("name", rapidjson::Value(im->first.c_str(), allocator).Move(), allocator);
+                safetyGeometryGroupValue.AddMember("geometries", geometriesValue.Move(), allocator);
+                safetyGeometryGroupsValue.PushBack(safetyGeometryGroupValue, allocator);
+            }
+        }
+        if( safetyGeometryGroupsValue.Size() > 0 ) {
+            value.AddMember("safetyGeometryGroups", safetyGeometryGroupsValue, allocator);
+        }
+    }
 
     orjson::SetJsonValueByKey(value, "isStatic", _bStatic, allocator);
     orjson::SetJsonValueByKey(value, "isEnabled", _bIsEnabled, allocator);
@@ -337,21 +367,42 @@ void KinBody::LinkInfo::DeserializeJSON(const rapidjson::Value &value, dReal fUn
         }
     }
 
+    // the JSON has no non-safety extra geometries, so drop them; the body then regenerates "self" from the new geometries
     _mapExtraGeometries.clear();
-    // if (value.HasMember("extraGeometries")) {
-    //     for (rapidjson::Value::ConstMemberIterator it = value["extraGeometries"].MemberBegin(); it != value["extraGeometries"].MemberEnd(); ++it) {
-    //         if (_mapExtraGeometries.find(it->name.GetString()) == _mapExtraGeometries.end()) {
-    //             _mapExtraGeometries[it->name.GetString()] = std::vector<GeometryInfoPtr>();
-    //         }
-    //         std::vector<GeometryInfoPtr>& vgeometries = _mapExtraGeometries[it->name.GetString()];
-    //         vgeometries.reserve(it->value.Size() + vgeometries.size());
-    //         size_t iGeometry = 0;
-    //         for(rapidjson::Value::ConstValueIterator im = it->value.Begin(); im != it->value.End(); ++im, ++iGeometry) {
-    //             std::string id = orjson::GetStringJsonValueByKey(*im, "id");
-    //             UpdateOrCreateInfoWithNameCheck(*im, id, vgeometries, "name", fUnitScale);
-    //         }
-    //     }
-    // }
+
+    // Deserialize safety geometries. Non-safety extra geometries are intentionally not deserialized here.
+    if (value.HasMember("safetyGeometryGroups") && value["safetyGeometryGroups"].IsArray()) {
+        for(int iGroup = 0; iGroup < value["safetyGeometryGroups"].Size(); ++iGroup) {
+            std::string groupId;
+            const rapidjson::Value& rGroup = value["safetyGeometryGroups"][iGroup];
+            orjson::LoadJsonValueByKey(rGroup, "id", groupId);
+            if (OpenRAVE::orjson::GetJsonValueByKey<bool>(rGroup, "__deleted__", false)) {
+                _mapExtraGeometriesSafety.erase(groupId);
+                continue;
+            }
+            if( !rGroup.HasMember("geometries") || !rGroup["geometries"].IsArray() ) {
+                RAVELOG_WARN_FORMAT("ignored an entry (id '%s') in safetyGeometryGroups in link %s due to missing or invalid 'geometries' array", groupId%_id);
+                continue;
+            }
+            const rapidjson::Value& rGeometries = rGroup["geometries"];
+            if( rGeometries.Size() == 0 ) {
+                // an empty geometries array clears the group (same as __deleted__): serialization skips empty groups,
+                // so storing one would desynchronize the kinematics-geometry hash across a save/load round trip
+                _mapExtraGeometriesSafety.erase(groupId);
+                continue;
+            }
+            if( groupId.empty() ) {
+                RAVELOG_WARN_FORMAT("ignored an entry with empty id in safetyGeometryGroups in link %s", _id);
+                continue;
+            }
+            CheckExtraGeometryGroupConflict(groupId, /*bSafetyGroup*/ true);
+
+            _mapExtraGeometriesSafety[groupId].reserve(rGeometries.Size());
+            for(int iGeom = 0; iGeom < rGeometries.Size(); ++iGeom) {
+                UpdateOrCreateInfoWithNameCheck(rGeometries[iGeom],  _mapExtraGeometriesSafety[groupId], "name", fUnitScale, options);
+            }
+        }
+    }
 
     orjson::LoadJsonValueByKey(value, "isStatic", _bStatic);
     orjson::LoadJsonValueByKey(value, "isEnabled", _bIsEnabled);
@@ -680,6 +731,26 @@ void KinBody::Link::DigestHash(HashContext& hash, int options) const
         FOREACHC(it, _vGeometries) {
             (*it)->DigestHash(hash, options);
         }
+        FOREACHC(itextra, _info._mapExtraGeometriesSafety) {
+            // fold only what SerializeJSON emits: a group with no (non-null) geometries is skipped at
+            // serialization, so folding it would desynchronize the hash across a save/load round trip
+            size_t numValidGeometries = 0;
+            FOREACHC(itgeominfo, itextra->second) {
+                if (!!*itgeominfo) {
+                    ++numValidGeometries;
+                }
+            }
+            if (numValidGeometries == 0) {
+                continue;
+            }
+            hash << itextra->first;
+            hash << numValidGeometries;
+            FOREACHC(itgeominfo, itextra->second) {
+                if (!!*itgeominfo) {
+                    DigestHashGeometryInfo(hash, **itgeominfo, options);
+                }
+            }
+        }
     }
     if (options & SO_Dynamics) {
         hash << _info._tMassFrame << _info._mass;
@@ -817,42 +888,112 @@ void KinBody::Link::SetGeometriesFromGroup(const std::string& groupname)
 const std::vector<KinBody::GeometryInfoPtr>& KinBody::Link::GetGeometriesFromGroup(const std::string& groupname) const
 {
     std::map< std::string, std::vector<KinBody::GeometryInfoPtr> >::const_iterator it = _info._mapExtraGeometries.find(groupname);
-    if( it == _info._mapExtraGeometries.end() ) {
+    if( it != _info._mapExtraGeometries.end() ) {
+        return it->second;
+    }
+    // fall back to the safety geometry groups
+    it = _info._mapExtraGeometriesSafety.find(groupname);
+    if( it != _info._mapExtraGeometriesSafety.end() ) {
+        return it->second;
+    }
+    {
         std::stringstream ssGroupNames;
         for(const std::pair< const std::string, std::vector<KinBody::GeometryInfoPtr> >& grouppair : _info._mapExtraGeometries) {
             ssGroupNames << grouppair.first << ", ";
         }
+        for(const std::pair< const std::string, std::vector<KinBody::GeometryInfoPtr> >& grouppair : _info._mapExtraGeometriesSafety) {
+            ssGroupNames << grouppair.first << ", ";
+        }
         throw OPENRAVE_EXCEPTION_FORMAT(_("env=%s, geometry group '%s' does not exist for body '%s' link '%s', current number of geometries=%d, extra groups=[%s], isEnabled=%d."), GetParent()->GetEnv()->GetNameId()%groupname%GetParent()->GetName()%GetName()%_vGeometries.size()%ssGroupNames.str()%_info._bIsEnabled, ORE_InvalidArguments);
     }
-    return it->second;
 }
 
-void KinBody::Link::_SetGroupGeometriesNoPostprocess(const std::string& groupname, const std::vector<KinBody::GeometryInfoPtr>& geometries)
+static void _StoreGroupGeometriesIntoMap(std::map<std::string, std::vector<KinBody::GeometryInfoPtr>>& mapTarget, const std::string& bodyname, const std::string& groupname, const std::vector<KinBody::GeometryInfoPtr>& geometries)
 {
     FOREACH(itgeominfo, geometries) {
         if (!(*itgeominfo)) {
             int igeominfo = itgeominfo - geometries.begin();
-            throw OPENRAVE_EXCEPTION_FORMAT("GeometryInfo index %d is invalid for body %s", igeominfo % GetParent()->GetName(), ORE_InvalidArguments);
+            throw OPENRAVE_EXCEPTION_FORMAT("GeometryInfo index %d is invalid for body %s", igeominfo % bodyname, ORE_InvalidArguments);
         }
     }
-    std::map<std::string, std::vector<KinBody::GeometryInfoPtr>>::iterator it = _info._mapExtraGeometries.insert(make_pair(groupname, std::vector<KinBody::GeometryInfoPtr>())).first;
+    std::map<std::string, std::vector<KinBody::GeometryInfoPtr>>::iterator it = mapTarget.insert(make_pair(groupname, std::vector<KinBody::GeometryInfoPtr>())).first;
     it->second.resize(geometries.size());
     std::copy(geometries.begin(), geometries.end(), it->second.begin());
 }
 
+void KinBody::Link::_SetGroupGeometriesNoPostprocess(const std::string& groupname, const std::vector<KinBody::GeometryInfoPtr>& geometries)
+{
+    _info.CheckExtraGeometryGroupConflict(groupname, /*bSafetyGroup*/ false);
+    _StoreGroupGeometriesIntoMap(_info._mapExtraGeometries, GetParent()->GetName(), groupname, geometries);
+}
+
+void KinBody::Link::_SetSafetyGroupGeometriesNoPostprocess(const std::string& groupname, const std::vector<KinBody::GeometryInfoPtr>& geometries)
+{
+    _info.CheckExtraGeometryGroupConflict(groupname, /*bSafetyGroup*/ true);
+    _StoreGroupGeometriesIntoMap(_info._mapExtraGeometriesSafety, GetParent()->GetName(), groupname, geometries);
+}
+
 void KinBody::Link::SetGroupGeometries(const std::string& groupname, const std::vector<KinBody::GeometryInfoPtr>& geometries)
 {
+    GetParent()->_CheckExtraGeometryGroupConflictWithOtherLinks(GetIndex(), groupname, /*bSafetyGroup*/ false); // validate before mutating so that a rejected group is not stored
     _SetGroupGeometriesNoPostprocess(groupname, geometries);
     GetParent()->_PostprocessChangedParameters(Prop_LinkGeometryGroup); // have to notify collision checkers that the geometry info they are caching could have changed.
+}
+
+void KinBody::Link::SetSafetyGroupGeometries(const std::string& groupname, const std::vector<KinBody::GeometryInfoPtr>& geometries)
+{
+    GetParent()->_CheckExtraGeometryGroupConflictWithOtherLinks(GetIndex(), groupname, /*bSafetyGroup*/ true); // validate before mutating so that a rejected group is not stored
+    _SetSafetyGroupGeometriesNoPostprocess(groupname, geometries);
+    GetParent()->_PostprocessChangedParameters(Prop_LinkGeometryGroup|Prop_LinkSafetyGeometryGroup); // have to notify collision checkers that the geometry info they are caching could have changed.
+}
+
+int KinBody::Link::GetGroupSafetyState(const std::string& groupname) const
+{
+    if( groupname.empty() ) {
+        return -1;
+    }
+    if( _info._mapExtraGeometries.find(groupname) != _info._mapExtraGeometries.end() ) {
+        return 0;
+    }
+    if( _info._mapExtraGeometriesSafety.find(groupname) != _info._mapExtraGeometriesSafety.end() ) {
+        return 1;
+    }
+    return -1;
 }
 
 int KinBody::Link::GetGroupNumGeometries(const std::string& groupname) const
 {
     std::map< std::string, std::vector<KinBody::GeometryInfoPtr> >::const_iterator it = _info._mapExtraGeometries.find(groupname);
-    if( it == _info._mapExtraGeometries.end() ) {
-        return -1;
+    if( it != _info._mapExtraGeometries.end() ) {
+        return it->second.size();
     }
-    return it->second.size();
+    // fall back to the safety geometry groups
+    it = _info._mapExtraGeometriesSafety.find(groupname);
+    if( it != _info._mapExtraGeometriesSafety.end() ) {
+        return it->second.size();
+    }
+    return -1;
+}
+
+bool KinBody::Link::SetSafetyGeometriesVisible(bool visible, const std::string& groupname)
+{
+    bool bChanged = false;
+    for( std::pair<const std::string, std::vector<GeometryInfoPtr> >& grouppair : _info._mapExtraGeometriesSafety ) {
+        if( !groupname.empty() && grouppair.first != groupname ) {
+            continue;
+        }
+        for( GeometryInfoPtr& pinfo : grouppair.second ) {
+            if( !!pinfo && pinfo->_bVisible != visible ) {
+                pinfo->_bVisible = visible;
+                bChanged = true;
+            }
+        }
+    }
+    if( bChanged ) {
+        // visibility is purely visual, so notify draw listeners (e.g. the viewer) without invalidating collision caches
+        GetParent()->_PostprocessChangedParameters(Prop_LinkDraw);
+    }
+    return bChanged;
 }
 
 void KinBody::Link::AddGeometry(KinBody::GeometryInfoPtr pginfo, bool addToGroups)
@@ -905,9 +1046,15 @@ void KinBody::Link::AddGeometryToGroup(KinBody::GeometryInfoPtr pginfo, const st
 
     const KinBody::GeometryInfo& ginfo = *pginfo;
 
+    // the named group may live in either the regular extra map or the safety map; add to whichever holds it
     std::map< std::string, std::vector<KinBody::GeometryInfoPtr> >::iterator it = _info._mapExtraGeometries.find(groupname);
+    bool bSafetyGroup = false;
     if( it == _info._mapExtraGeometries.end() ) {
-        throw OPENRAVE_EXCEPTION_FORMAT(_("geometry group %s does not exist for link %s"), groupname%GetName(), ORE_InvalidArguments);
+        it = _info._mapExtraGeometriesSafety.find(groupname);
+        if( it == _info._mapExtraGeometriesSafety.end() ) {
+            throw OPENRAVE_EXCEPTION_FORMAT(_("geometry group %s does not exist for link %s"), groupname%GetName(), ORE_InvalidArguments);
+        }
+        bSafetyGroup = true;
     }
     if( ginfo._name.size() > 0 ) {
         FOREACHC(itgeometryinfo, it->second) {
@@ -918,13 +1065,14 @@ void KinBody::Link::AddGeometryToGroup(KinBody::GeometryInfoPtr pginfo, const st
     }
 
     it->second.push_back(pginfo);
-    _Update(true, Prop_LinkGeometryGroup); // have to notify collision checkers that the geometry info they are caching could have changed.
+    _Update(true, bSafetyGroup ? (Prop_LinkGeometryGroup|Prop_LinkSafetyGeometryGroup) : Prop_LinkGeometryGroup); // have to notify collision checkers that the geometry info they are caching could have changed.
 }
 
 void KinBody::Link::RemoveGeometryByName(const std::string& geometryname, bool removeFromAllGroups)
 {
     OPENRAVE_ASSERT_OP(geometryname.size(),>,0);
     bool bChanged = false;
+    bool bSafetyChanged = false;
 
     std::vector<GeometryPtr>::iterator itgeometry = _vGeometries.begin();
     while(itgeometry != _vGeometries.end()) {
@@ -960,10 +1108,23 @@ void KinBody::Link::RemoveGeometryByName(const std::string& geometryname, bool r
                 }
             }
         }
+        FOREACH(itgeometrygroup, _info._mapExtraGeometriesSafety) {
+            std::vector<KinBody::GeometryInfoPtr>::iterator itgeometryinfo2 = itgeometrygroup->second.begin();
+            while(itgeometryinfo2 != itgeometrygroup->second.end()) {
+                if( (*itgeometryinfo2)->_name == geometryname ) {
+                    itgeometryinfo2 = itgeometrygroup->second.erase(itgeometryinfo2);
+                    bChanged = true;
+                    bSafetyChanged = true;
+                }
+                else {
+                    ++itgeometryinfo2;
+                }
+            }
+        }
     }
 
     if( bChanged ) {
-        _Update(true, Prop_LinkGeometryGroup); // have to notify collision checkers that the geometry info they are caching could have changed.
+        _Update(true, bSafetyChanged ? (Prop_LinkGeometryGroup|Prop_LinkSafetyGeometryGroup) : Prop_LinkGeometryGroup); // have to notify collision checkers that the geometry info they are caching could have changed.
     }
 }
 
@@ -1063,6 +1224,17 @@ void KinBody::Link::ExtractInfo(KinBody::LinkInfo& info) const
     for (size_t i = 0; i < info._vgeometryinfos.size(); ++i) {
         info._vgeometryinfos[i].reset(new KinBody::GeometryInfo());
         _vGeometries[i]->ExtractInfo(*info._vgeometryinfos[i]);
+    }
+
+    // the use case of _mapExtraGeometriesSafety is close to _vgeometryinfos, so deep copy it here.
+    // the caller could mutate the pointers of GeometryInfos in _mapExtraGeometriesSafety (e.g. through UpdateFromInfo).
+    // note that this function does not deep copy the _mapExtraGeometries to reduce the memory footprint and computation time.
+    for (std::pair<const std::string, std::vector<GeometryInfoPtr> >& keyValue : info._mapExtraGeometriesSafety) {
+        for (GeometryInfoPtr& pGeometryInfo : keyValue.second) {
+            if (!!pGeometryInfo) {
+                pGeometryInfo = GeometryInfoPtr(new KinBody::GeometryInfo(*pGeometryInfo));
+            }
+        }
     }
     {
         boost::shared_lock< boost::shared_mutex > lock(GetReadableInterfaceMutex());
@@ -1195,6 +1367,73 @@ UpdateFromInfoResult KinBody::Link::UpdateFromInfo(const KinBody::LinkInfo& info
     if ( UpdateReadableInterfaces(info._mReadableInterfaces) ) {
         RAVELOG_VERBOSE_FORMAT("link %s updated due to readable interface change", _info._id);
         updateFromInfoResult = UFIR_Success;
+    }
+
+    // safety extra geometry groups missing from the new info have been removed, so the link must be rebuilt
+    for (const std::pair<const std::string, std::vector<GeometryInfoPtr> >& keyValue : _info._mapExtraGeometriesSafety) {
+        if (info._mapExtraGeometriesSafety.find(keyValue.first) == info._mapExtraGeometriesSafety.end()) {
+            RAVELOG_VERBOSE_FORMAT("link %s safety extra geometry group '%s' removed", _info._id % keyValue.first);
+            return UFIR_RequireReinitialize;
+        }
+    }
+
+    // safety extra geometries are reconciled here.
+    uint32_t safetyParametersChanged = 0; // what to notify for the safety geometries updated in place
+    for (const std::pair<const std::string, std::vector<GeometryInfoPtr> >& keyValue : info._mapExtraGeometriesSafety) {
+        const std::string& groupname = keyValue.first;
+        const std::vector<GeometryInfoPtr>& vNewSafetyGeometries = keyValue.second;
+        if (vNewSafetyGeometries.empty()) {
+            std::map<std::string, std::vector<GeometryInfoPtr> >::const_iterator itExisting = _info._mapExtraGeometriesSafety.find(groupname);
+            if (itExisting != _info._mapExtraGeometriesSafety.end() && !itExisting->second.empty()) {
+                RAVELOG_VERBOSE_FORMAT("link %s safety extra geometry group '%s' emptied, require reinitialize", _info._id % groupname);
+                return UFIR_RequireReinitialize;
+            }
+            continue; // group absent or already empty: no change
+        }
+
+        std::map<std::string, std::vector<GeometryInfoPtr> >::iterator itExistingGroup = _info._mapExtraGeometriesSafety.find(groupname);
+        if (itExistingGroup == _info._mapExtraGeometriesSafety.end()) {
+            _info.CheckExtraGeometryGroupConflict(groupname, /*bSafetyGroup*/ true);
+            // a new safety geometry group appeared, so the link must be rebuilt
+            _info._mapExtraGeometriesSafety.insert(std::make_pair(groupname, std::vector<KinBody::GeometryInfoPtr>{}));
+            std::vector<KinBody::GeometryInfoPtr>& vSafetyGeometries =_info._mapExtraGeometriesSafety[groupname];
+            for (const GeometryInfoPtr& pGeometryInfo : vNewSafetyGeometries) {
+                if (!!pGeometryInfo) {
+                    vSafetyGeometries.emplace_back(GeometryInfoPtr(new KinBody::GeometryInfo(*pGeometryInfo)));
+                }
+            }
+            RAVELOG_VERBOSE_FORMAT("link %s safety extra geometry group '%s' added", _info._id % groupname);
+            return UFIR_RequireReinitialize;
+        }
+
+        // the existing safety geometries; these shared_ptrs are updated in place by the helper below
+        std::vector<GeometryInfoPtr> vExistingSafetyGeometries = itExistingGroup->second;
+        std::vector<std::string> vPreviousNames;
+        vPreviousNames.reserve(itExistingGroup->second.size());
+        for (const GeometryInfoPtr& pGeometryInfo : itExistingGroup->second) {
+            vPreviousNames.push_back(pGeometryInfo->_name);
+        }
+
+        UpdateFromInfoResult extraGeometriesResult = UFIR_NoChange;
+        if (!UpdateChildrenFromInfo(vNewSafetyGeometries, vExistingSafetyGeometries, extraGeometriesResult)) {
+            RAVELOG_VERBOSE_FORMAT("link %s safety extra geometry group '%s' changed (added/removed/shape), require reinitialize", _info._id % groupname);
+            return UFIR_RequireReinitialize;
+        }
+        if (extraGeometriesResult != UFIR_NoChange) {
+            // only non-shape fields (name, visibility, color, etc) get here, and they are already updated in place
+            RAVELOG_VERBOSE_FORMAT("link %s safety extra geometry group '%s' updated", _info._id % groupname);
+            updateFromInfoResult = UFIR_Success;
+            safetyParametersChanged |= Prop_LinkDraw;
+            for (size_t igeom = 0; igeom < vPreviousNames.size(); ++igeom) {
+                if (vPreviousNames[igeom] != itExistingGroup->second[igeom]->_name) {
+                    safetyParametersChanged |= Prop_LinkGeometryGroup|Prop_LinkSafetyGeometryGroup; // collision checkers cache the names for the collision report
+                    break;
+                }
+            }
+        }
+    }
+    if (safetyParametersChanged != 0) {
+        GetParent()->_PostprocessChangedParameters(safetyParametersChanged);
     }
 
     return updateFromInfoResult;

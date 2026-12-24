@@ -634,6 +634,9 @@ void PyLinkInfo::_Update(const KinBody::LinkInfo& info) {
     FOREACHC(it, info._mapExtraGeometries) {
         _mapExtraGeometries[it->first.c_str()] = toPyArray(it->second);
     }
+    FOREACHC(it, info._mapExtraGeometriesSafety) {
+        _mapExtraGeometriesSafety[it->first.c_str()] = toPyArray(it->second);
+    }
     _vForcedAdjacentLinks = vForcedAdjacentLinks;
     _bStatic = info._bStatic;
     _bIsEnabled = info._bIsEnabled;
@@ -751,6 +754,29 @@ KinBody::LinkInfoPtr PyLinkInfo::GetLinkInfo() {
         for(size_t j = 0; j < (size_t)len(okeyvalue[1]); j++) {
             PyGeometryInfoPtr pygeom = py::extract<PyGeometryInfoPtr>(okeyvalue[1][j]);
             info._mapExtraGeometries[name].push_back(pygeom->GetGeometryInfo());
+        }
+    }
+#endif
+
+#ifdef USE_PYBIND11_PYTHON_BINDINGS
+    for(const std::pair<py::handle, py::handle>& item : _mapExtraGeometriesSafety) {
+        std::string name = extract<std::string>(item.first);
+        info._mapExtraGeometriesSafety[name] = std::vector<KinBody::GeometryInfoPtr>(); info._mapExtraGeometriesSafety[name].reserve(len(item.second));
+        for(size_t j = 0; j < len(item.second); j++) {
+            PyGeometryInfoPtr pygeom = py::extract<PyGeometryInfoPtr>(item.second[py::to_object(j)]);
+            info._mapExtraGeometriesSafety[name].push_back(pygeom->GetGeometryInfo());
+        }
+    }
+#else
+    num = len(_mapExtraGeometriesSafety);
+    okeyvalueiter = _mapExtraGeometriesSafety.iteritems();
+    for(size_t i = 0; i < num; ++i) {
+        object okeyvalue = okeyvalueiter.attr("next") ();
+        std::string name = extract<std::string>(okeyvalue[0]);
+        info._mapExtraGeometriesSafety[name] = std::vector<KinBody::GeometryInfoPtr>(); info._mapExtraGeometriesSafety[name].reserve(len(okeyvalue[1]));
+        for(size_t j = 0; j < (size_t)len(okeyvalue[1]); j++) {
+            PyGeometryInfoPtr pygeom = py::extract<PyGeometryInfoPtr>(okeyvalue[1][j]);
+            info._mapExtraGeometriesSafety[name].push_back(pygeom->GetGeometryInfo());
         }
     }
 #endif
@@ -1662,6 +1688,9 @@ bool PyLink::SetVisible(bool visible) {
 bool PyLink::IsVisible() const {
     return _plink->IsVisible();
 }
+bool PyLink::SetSafetyGeometriesVisible(bool visible, const std::string& groupname) {
+    return _plink->SetSafetyGeometriesVisible(visible, groupname);
+}
 bool PyLink::IsStatic() const {
     return _plink->IsStatic();
 }
@@ -1908,6 +1937,19 @@ void PyLink::SetGroupGeometries(const std::string& name, object ogeometryinfos)
         geometries[i] = pygeom->GetGeometryInfo();
     }
     _plink->SetGroupGeometries(name, geometries);
+}
+
+void PyLink::SetSafetyGroupGeometries(const std::string& name, object ogeometryinfos)
+{
+    std::vector<KinBody::GeometryInfoPtr> geometries(len(ogeometryinfos));
+    for(size_t i = 0; i < geometries.size(); ++i) {
+        PyGeometryInfoPtr pygeom = py::extract<PyGeometryInfoPtr>(ogeometryinfos[py::to_object(i)]);
+        if( !pygeom ) {
+            throw OPENRAVE_EXCEPTION_FORMAT0(_("cannot cast to KinBody.GeometryInfo"),ORE_InvalidArguments);
+        }
+        geometries[i] = pygeom->GetGeometryInfo();
+    }
+    _plink->SetSafetyGroupGeometries(name, geometries);
 }
 
 int PyLink::GetGroupNumGeometries(const std::string& geomname)
@@ -4074,6 +4116,7 @@ PyInterfaceBasePtr PyKinBody::GetSelfCollisionChecker()
     return openravepy::toPyCollisionChecker(_pbody->GetSelfCollisionChecker(), _pyenv);
 }
 
+
 bool PyKinBody::CheckSelfCollision(PyCollisionReportPtr pyreport, PyCollisionCheckerBasePtr pycollisionchecker)
 {
     CollisionReport report;
@@ -4709,7 +4752,7 @@ class LinkInfo_pickle_suite
 public:
     static py::tuple getstate(const PyLinkInfo& r)
     {
-        return py::make_tuple(r._vgeometryinfos, r._name, r._t, r._tMassFrame, r._mass, r._vinertiamoments, r._mapFloatParameters, r._mapIntParameters, r._vForcedAdjacentLinks, r._bStatic, r._bIsEnabled, r._bIgnoreSelfCollision, r._mapStringParameters, r._mapExtraGeometries);
+        return py::make_tuple(r._vgeometryinfos, r._name, r._t, r._tMassFrame, r._mass, r._vinertiamoments, r._mapFloatParameters, r._mapIntParameters, r._vForcedAdjacentLinks, r._bStatic, r._bIsEnabled, r._bIgnoreSelfCollision, r._mapStringParameters, r._mapExtraGeometries, r._mapExtraGeometriesSafety);
     }
     static void setstate(PyLinkInfo& r, py::tuple state) {
         int num = len(state);
@@ -4745,6 +4788,12 @@ public:
         }
         else {
             r._mapExtraGeometries.clear();
+        }
+        if( num > 14 ) {
+            r._mapExtraGeometriesSafety = dict(state[14]);
+        }
+        else {
+            r._mapExtraGeometriesSafety.clear();
         }
     }
 };
@@ -5367,6 +5416,7 @@ void KinBodyInitializer::init_openravepy_kinbody()
                       .def_readwrite("_mapIntParameters",&PyLinkInfo::_mapIntParameters)
                       .def_readwrite("_mapStringParameters",&PyLinkInfo::_mapStringParameters)
                       .def_readwrite("_mapExtraGeometries",&PyLinkInfo::_mapExtraGeometries)
+                      .def_readwrite("_mapExtraGeometriesSafety",&PyLinkInfo::_mapExtraGeometriesSafety)
                       .def_readwrite("_vForcedAdjacentLinks",&PyLinkInfo::_vForcedAdjacentLinks)
                       .def_readwrite("_readableInterfaces",&PyLinkInfo::_readableInterfaces)
                       .def_readwrite("_bStatic",&PyLinkInfo::_bStatic)
@@ -6298,6 +6348,7 @@ void KinBodyInitializer::init_openravepy_kinbody()
                           .def("IsStatic",&PyLink::IsStatic, DOXY_FN(KinBody::Link,IsStatic))
                           .def("SetVisible",&PyLink::SetVisible,PY_ARGS("visible") DOXY_FN(KinBody::Link,SetVisible))
                           .def("IsVisible",&PyLink::IsVisible, DOXY_FN(KinBody::Link,IsVisible))
+                          .def("SetSafetyGeometriesVisible",&PyLink::SetSafetyGeometriesVisible, PY_ARGS("visible") py::arg("groupname")="", DOXY_FN(KinBody::Link,SetSafetyGeometriesVisible))
                           .def("GetParent",&PyLink::GetParent, DOXY_FN(KinBody::Link,GetParent))
                           .def("GetParentLinks",&PyLink::GetParentLinks, DOXY_FN(KinBody::Link,GetParentLinks))
                           .def("IsParentLink",&PyLink::IsParentLink, DOXY_FN(KinBody::Link,IsParentLink))
@@ -6335,6 +6386,7 @@ void KinBodyInitializer::init_openravepy_kinbody()
                           .def("SetGeometriesFromGroup",&PyLink::SetGeometriesFromGroup, PY_ARGS("name") DOXY_FN(KinBody::Link,SetGeometriesFromGroup))
                           .def("GetGeometriesFromGroup",&PyLink::GetGeometriesFromGroup, PY_ARGS("name") DOXY_FN(KinBody::Link,GetGeometriesFromGroup))
                           .def("SetGroupGeometries",&PyLink::SetGroupGeometries, PY_ARGS("name", "geometries") DOXY_FN(KinBody::Link,SetGroupGeometries))
+                          .def("SetSafetyGroupGeometries",&PyLink::SetSafetyGroupGeometries, PY_ARGS("name", "geometries") DOXY_FN(KinBody::Link,SetSafetyGroupGeometries))
                           .def("GetGroupNumGeometries",&PyLink::GetGroupNumGeometries, PY_ARGS("geometries") DOXY_FN(KinBody::Link,GetGroupNumGeometries))
                           .def("GetRigidlyAttachedLinks",&PyLink::GetRigidlyAttachedLinks, DOXY_FN(KinBody::Link,GetRigidlyAttachedLinks))
                           .def("IsRigidlyAttached",&PyLink::IsRigidlyAttached, DOXY_FN(KinBody::Link,IsRigidlyAttached))

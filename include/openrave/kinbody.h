@@ -316,10 +316,11 @@ public:
         Prop_LinkGeometry=0x80,     ///< the current geometry of the link changed
         Prop_LinkTransforms=0x100, ///< if any of the link transforms changed, this implies the DOF values of the robot changed
         Prop_LinkGeometryGroup=0x200, ///< the geometry informations of some geometry group changed
+        Prop_LinkSafetyGeometryGroup=0x02000000, ///< the geometry informations of some safety geometry group changed. always posted together with Prop_LinkGeometryGroup.
         Prop_LinkStatic=0x400,     ///< static property of link changed
         Prop_LinkEnable=0x800,     ///< enable property of link changed
         Prop_LinkDynamics=0x1000,     ///< mass/inertia properties of link changed
-        Prop_Links=Prop_LinkDraw|Prop_LinkGeometry|Prop_LinkStatic|Prop_LinkGeometryGroup|Prop_LinkEnable|Prop_LinkDynamics,     ///< all properties of all links
+        Prop_Links=Prop_LinkDraw|Prop_LinkGeometry|Prop_LinkStatic|Prop_LinkGeometryGroup|Prop_LinkSafetyGeometryGroup|Prop_LinkEnable|Prop_LinkDynamics,     ///< all properties of all links
         Prop_JointCustomParameters = 0x2000, ///< when Joint::SetFloatParameters(), Joint::SetIntParameters(), and Joint::SetStringParameters() are called
         Prop_LinkCustomParameters = 0x4000, ///< when Link::SetFloatParameters(), Link::SetIntParameters(), Link::SetStringParameters() are called
         Prop_BodyAttached=0x8000, ///< if attached bodies changed
@@ -406,6 +407,12 @@ public:
         /// \param fUnitScale rhs should be scaled by fUnitScale when being compared.
         /// \return 0 if geometries are similar within epsilon. Otherwise a non-zero code indicating what was not the same
         int Compare(const GeometryInfo& rhs, dReal fUnitScale, dReal fEpsilon) const;
+
+        /// \brief Update this geometry info in place from another geometry info.
+        /// \return UFIR_NoChange if nothing changed; UFIR_Success if non-shape fields were updated in place;
+        ///         UFIR_RequireReinitialize if the collision shape (type/transform/extents/mesh) changed and
+        ///         the owning structure must be rebuilt.
+        UpdateFromInfoResult UpdateFromInfo(const GeometryInfo& info);
 
         /// \brief converts the unit scale of the geometry
         void ConvertUnitScale(dReal fUnitScale);
@@ -1042,10 +1049,23 @@ public:
             return _name;
         }
 
+        /// \brief throws ORE_InvalidArguments if storing group 'groupname' into the map selected by bSafetyGroup would violate the invariant that a group name lives in at most one of _mapExtraGeometries / _mapExtraGeometriesSafety,
+        ///        or if a safety group has an empty name, which is reserved for the active geometries.
+        void CheckExtraGeometryGroupConflict(const std::string& groupname, bool bSafetyGroup) const;
+
         std::vector<GeometryInfoPtr> _vgeometryinfos;
         /// extra-purpose geometries like
+        /// Key : geometry group name. Value : non-safety geometry.
         /// self -  self-collision specific geometry. By default, this type of geometry will be always set
+        /// Invariant: a group name must live in at most one of _mapExtraGeometries and _mapExtraGeometriesSafety, i.e. a geometry group cannot mix safety and non-safety geometry.
         std::map< std::string, std::vector<GeometryInfoPtr> > _mapExtraGeometries;
+
+        /// safety geometries, stored separately from _mapExtraGeometries
+        /// Key : geometry group name. Value : safety geometry.
+        /// Invariant: a group name must live in at most one of _mapExtraGeometries and _mapExtraGeometriesSafety, i.e. a geometry group cannot mix safety and non-safety geometry.
+        /// The name-keyed group APIs (GetGeometriesFromGroup etc) and the group-name enumeration transparently consult both maps,
+        /// so callers (e.g. collision checkers) do not need to know which map a group lives in.
+        std::map< std::string, std::vector<GeometryInfoPtr> > _mapExtraGeometriesSafety;
 
         ///\brief unique id of the link
         std::string _id;
@@ -1373,17 +1393,42 @@ public:
         /// any be careful not to modify the geometries afterwards
         void SetGroupGeometries(const std::string& name, const std::vector<KinBody::GeometryInfoPtr>& geometries);
 
+        /// \brief stores safety geometries (LinkInfo::_mapExtraGeometriesSafety) for a group, for later retrieval
+        ///
+        /// Counterpart of SetGroupGeometries that targets the dedicated safety geometry map instead of the
+        /// regular extra geometry map. Unlike the regular extra geometries, safety geometries are serialized
+        /// and deep-copied.
+        void SetSafetyGroupGeometries(const std::string& name, const std::vector<KinBody::GeometryInfoPtr>& geometries);
+
 private:
         /// \brief stores geometries for later retrieval
         ///
         /// This call is identical to SetGroupGeometries except that it does not automatically post a Prop_LinkGeometryGroup update to the body. It will be up to the caller to ensure this occurs.
         void _SetGroupGeometriesNoPostprocess(const std::string& name, const std::vector<KinBody::GeometryInfoPtr>& geometries);
 
+        /// \brief stores safety geometries for later retrieval
+        ///
+        /// This call is identical to SetSafetyGroupGeometries except that it does not automatically post a Prop_LinkGeometryGroup update to the body. It will be up to the caller to ensure this occurs.
+        void _SetSafetyGroupGeometriesNoPostprocess(const std::string& name, const std::vector<KinBody::GeometryInfoPtr>& geometries);
+
 public:
+        /// \brief returns the safety classification of the given extra geometry group on this link.
+        /// \return -1 if this link does not store the group in either extra geometry map (also for an empty name),
+        ///         0 if this link stores it as a non-safety group (LinkInfo::_mapExtraGeometries),
+        ///         1 if this link stores it as a safety group (LinkInfo::_mapExtraGeometriesSafety).
+        int GetGroupSafetyState(const std::string& name) const;
+
         /// \brief returns the number of geometries stored from a particular key
         ///
         /// \return if -1, then the geometries are not in _mapExtraGeometries, otherwise the number
         int GetGroupNumGeometries(const std::string& name) const;
+
+        /// \brief sets the visibility of the safety extra geometries (LinkInfo::_mapExtraGeometriesSafety)
+        ///        Posts Prop_LinkDraw so that viewers refresh.
+        /// \param visible new visibility flag applied to the safety geometries
+        /// \param groupname if non-empty, only the safety group with this name is affected; if empty, all safety groups are affected
+        /// \return true if any geometry's visibility actually changed
+        bool SetSafetyGeometriesVisible(bool visible, const std::string& groupname=std::string());
 
         /// \brief swaps the geometries with the link
         void SwapGeometries(boost::shared_ptr<Link>& link);
@@ -3248,6 +3293,7 @@ public:
     /// \brief Returns the self-collision checker set specifically for this robot. If none has been set, return empty.
     virtual const CollisionCheckerBasePtr& GetSelfCollisionChecker() const;
 
+
     /// Collision checking utilities that use internal structures of the kinbody like grabbed info or the self-collision checker.
     /// @name Collision Checking Utilities
     //@{
@@ -3731,6 +3777,12 @@ protected:
     /// recomputes the hashes if geometry changed.
     /// The Prop_LinkTransforms callbacks are not called while _bSuppressLinkTransformPropagation is set.
     virtual void _PostprocessChangedParameters(uint32_t parameters);
+
+
+    /// \brief Throws ORE_InvalidState if the given geometry group name is already stored with the other safety
+    ///        classification on another link of this body. Call before storing the group so that a rejected group is not stored.
+    /// \param[in] excludeLinkIndex : index of the link being mutated, or -1 to check all links.
+    void _CheckExtraGeometryGroupConflictWithOtherLinks(int excludeLinkIndex, const std::string& groupName, bool bSafetyGroup) const;
 
     /// \brief Return true if two bodies should be considered as one during collision (ie one is grabbing the other)
     bool _IsAttached(const KinBody &body, std::set<KinBodyConstPtr>& setChecked) const;
