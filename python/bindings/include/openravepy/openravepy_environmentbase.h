@@ -144,7 +144,11 @@ public:
     void Clone(PyEnvironmentBasePtr pyreference, const std::string& clonedEnvName, int options);
 
     bool SetCollisionChecker(PyCollisionCheckerBasePtr pchecker);
+    bool SetCollisionCheckerByGroupName(const std::string& name, PyCollisionCheckerBasePtr pchecker);
+    object GetCollisionCheckerByGroupName(const std::string& name);
+    object GetCollisionCheckers();
     py::typing::Optional<PyCollisionCheckerBasePtr> GetCollisionChecker();
+
     bool CheckCollision(PyKinBodyPtr pbody1);
     bool CheckCollision(PyKinBodyPtr pbody1, PyCollisionReportPtr pReport);
 

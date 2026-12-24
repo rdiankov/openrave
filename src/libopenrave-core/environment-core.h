@@ -269,8 +269,9 @@ public:
         _bRealTime = true;
         _bEnableSimulation = true;     // need to start by default
 
-        if( !_pCurrentChecker ) {
-            _pCurrentChecker = RaveCreateCollisionChecker(shared_from_this(), "GenericCollisionChecker");
+        if( _vCollisionCheckers.empty() ) {
+            _vCollisionCheckers.push_back(RaveCreateCollisionChecker(shared_from_this(), "GenericCollisionChecker"));
+            _vCollisionCheckerGroupNames.push_back("");
         }
         if( !_pPhysicsEngine ) {
             _pPhysicsEngine = RaveCreatePhysicsEngine(shared_from_this(), "GenericPhysicsEngine");
@@ -377,8 +378,8 @@ public:
             if( !!_pPhysicsEngine ) {
                 _pPhysicsEngine->DestroyEnvironment();
             }
-            if( !!_pCurrentChecker ) {
-                _pCurrentChecker->DestroyEnvironment();
+            for(CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+                pChecker->DestroyEnvironment();
             }
 
             // clear internal interface lists, have to Destroy all kinbodys without locking _mutexInterfaces since some can hold BodyCallbackData, which requires to lock _mutexInterfaces
@@ -418,7 +419,8 @@ public:
         }
 
         // release all other interfaces, not necessary to hold a mutex?
-        _pCurrentChecker.reset();
+        _vCollisionCheckers.clear();
+        _vCollisionCheckerGroupNames.clear();
         _pPhysicsEngine.reset();
         RAVELOG_VERBOSE("Environment destroyed\n");
     }
@@ -441,8 +443,8 @@ public:
         if( !!_pPhysicsEngine ) {
             _pPhysicsEngine->DestroyEnvironment();
         }
-        if( !!_pCurrentChecker ) {
-            _pCurrentChecker->DestroyEnvironment();
+        for(CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+            pChecker->DestroyEnvironment();
         }
 
         std::vector<KinBodyPtr> vcallbackbodies;
@@ -502,8 +504,8 @@ public:
         listModules.clear();
         listOwnedInterfaces.clear();
 
-        if( !!_pCurrentChecker ) {
-            _pCurrentChecker->InitEnvironment();
+        for(CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+            pChecker->InitEnvironment();
         }
         if( !!_pPhysicsEngine ) {
             _pPhysicsEngine->InitEnvironment();
@@ -1035,10 +1037,13 @@ public:
             _nBodiesModifiedStamp++;
         }
         pbody->_ComputeInternalInformation();
-        _pCurrentChecker->InitKinBody(pbody);
-        if( !!pbody->GetSelfCollisionChecker() && pbody->GetSelfCollisionChecker() != _pCurrentChecker ) {
+        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+            pChecker->InitKinBody(pbody);
+        }
+        CollisionCheckerBasePtr pSelfChecker = pbody->GetSelfCollisionChecker();
+        if( !!pSelfChecker && std::find(_vCollisionCheckers.begin(), _vCollisionCheckers.end(), pSelfChecker) == _vCollisionCheckers.end() ) {
             // also initialize external collision checker if specified for this body
-            pbody->GetSelfCollisionChecker()->InitKinBody(pbody);
+            pSelfChecker->InitKinBody(pbody);
         }
         _pPhysicsEngine->InitKinBody(pbody);
         // send all the changed callbacks of the body since anything could have changed
@@ -1076,10 +1081,13 @@ public:
             _nBodiesModifiedStamp++;
         }
         robot->_ComputeInternalInformation(); // have to do this after _vecbodies is added since SensorBase::SetName can call EnvironmentBase::GetSensor to initialize itself
-        _pCurrentChecker->InitKinBody(robot);
-        if( !!robot->GetSelfCollisionChecker() && robot->GetSelfCollisionChecker() != _pCurrentChecker ) {
+        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+            pChecker->InitKinBody(robot);
+        }
+        CollisionCheckerBasePtr pSelfChecker = robot->GetSelfCollisionChecker();
+        if( !!pSelfChecker && std::find(_vCollisionCheckers.begin(), _vCollisionCheckers.end(), pSelfChecker) == _vCollisionCheckers.end() ) {
             // also initialize external collision checker if specified for this body
-            robot->GetSelfCollisionChecker()->InitKinBody(robot);
+            pSelfChecker->InitKinBody(robot);
         }
         _pPhysicsEngine->InitKinBody(robot);
         // send all the changed callbacks of the body since anything could have changed
@@ -1479,19 +1487,26 @@ public:
     virtual bool SetCollisionChecker(CollisionCheckerBasePtr pchecker) override
     {
         EnvironmentLock lockenv(GetMutex());
-        if( _pCurrentChecker == pchecker ) {
+        return SetCollisionCheckerByGroupName("", pchecker);
+    }
+
+    /// \brief set collision checker to pOutputChecker if necessary.
+    ///        require to lock GetMutex
+    virtual bool _SetCollisionChecker(CollisionCheckerBasePtr& pOutputChecker, CollisionCheckerBasePtr pInputChecker, const std::string& groupname)
+    {
+        if( pOutputChecker == pInputChecker ) {
             return true;
         }
-        if( !!_pCurrentChecker ) {
-            _pCurrentChecker->DestroyEnvironment();     // delete all resources
+        if( !!pOutputChecker ) {
+            pOutputChecker->DestroyEnvironment();     // delete all resources
         }
-        _pCurrentChecker = pchecker;
-        if( !_pCurrentChecker ) {
+        pOutputChecker = pInputChecker;
+        if( !pOutputChecker ) {
             RAVELOG_DEBUG("disabling collisions\n");
-            _pCurrentChecker = RaveCreateCollisionChecker(shared_from_this(),"GenericCollisionChecker");
+            pOutputChecker = RaveCreateCollisionChecker(shared_from_this(),"GenericCollisionChecker");
         }
         else {
-            RAVELOG_DEBUG_FORMAT("setting '%s' collision checker", _pCurrentChecker->GetXMLId());
+            RAVELOG_DEBUG_FORMAT("setting '%s' collision checker with groupname='%s'", pOutputChecker->GetXMLId() % groupname);
             SharedLock lock132(_mutexInterfaces);
             for (KinBodyPtr& pbody : _vecbodies) {
                 if (!pbody) {
@@ -1500,18 +1515,84 @@ public:
                 pbody->_ResetInternalCollisionCache();
             }
         }
-        return _pCurrentChecker->InitEnvironment();
+        return pOutputChecker->InitEnvironment();
+    }
+
+    virtual bool SetCollisionCheckerByGroupName(const std::string& groupname, CollisionCheckerBasePtr pChecker) override
+    {
+        EnvironmentLock lockenv(GetMutex());
+        const std::vector<std::string>::iterator itName = std::find(_vCollisionCheckerGroupNames.begin(), _vCollisionCheckerGroupNames.end(), groupname);
+        if( itName != _vCollisionCheckerGroupNames.end() ) {
+            const size_t iChecker = std::distance(_vCollisionCheckerGroupNames.begin(), itName);
+            return _SetCollisionChecker(_vCollisionCheckers.at(iChecker), pChecker, groupname);
+        }
+        else {
+            if( groupname.size() > 0 ) { // assume the regular collision checker with groupname="" is added in other code path.
+                OPENRAVE_ASSERT_OP_FORMAT(_vCollisionCheckers.size(), >, 0, "env='%s' failed to add collision checker by group name since there is no default collision checker.", GetNameId(),ORE_InvalidArguments);
+            }
+            OPENRAVE_ASSERT_FORMAT((!!pChecker), "env='%s' failed to add collision checker by group name since null collision checker is specified..", GetNameId(),ORE_InvalidArguments);
+            // initialize into a local first so that a failed registration (InitEnvironment throw or false return)
+            // never leaves a half-initialized checker registered in the checker vectors
+            CollisionCheckerBasePtr pNewChecker;
+            if( !_SetCollisionChecker(pNewChecker, pChecker, groupname) ) {
+                return false;
+            }
+            _vCollisionCheckers.push_back(pNewChecker);
+            _vCollisionCheckerGroupNames.push_back(groupname);
+            return true;
+        }
     }
 
     virtual CollisionCheckerBasePtr GetCollisionChecker() const {
-        return _pCurrentChecker;
+        return _vCollisionCheckers.size() > 0 ? _vCollisionCheckers.front() : CollisionCheckerBasePtr();
+    }
+
+    virtual CollisionCheckerBasePtr GetCollisionCheckerByGroupName(const std::string& groupname) const {
+        const std::vector<std::string>::const_iterator itName = std::find(_vCollisionCheckerGroupNames.begin(), _vCollisionCheckerGroupNames.end(), groupname);
+        if( itName != _vCollisionCheckerGroupNames.end() ) {
+            const size_t iChecker = std::distance(_vCollisionCheckerGroupNames.begin(), itName);
+            return _vCollisionCheckers.at(iChecker);
+        }
+        else {
+            return CollisionCheckerBasePtr();
+        }
+    }
+
+    virtual void GetCollisionCheckers(std::vector<CollisionCheckerBasePtr>& vCheckers) const {
+        vCheckers = _vCollisionCheckers;
+    }
+
+    /// \brief known limitation: the report accumulation over the collision checkers is enabled only for
+    ///        CO_AllLinkCollisions. with CO_Distance alone, each checker's Reset wipes the previous checker's
+    ///        minDistance, so the report ends with the last checker's distance instead of the min over the checkers —
+    ///        same as the sub-query sequences in kinbodycollision.cpp inherited from before the multi-checker support.
+    ///        the intended cure is to make SetLinkGeomCollision honor nKeepPrevious and extend the condition here.
+    static inline void _InitializeForCollisionReportAccumulation(CollisionReportPtr& report, const bool bAllLinkCollisions)
+    {
+        if( bAllLinkCollisions && !!report && report->nKeepPrevious == 0 ) {
+            report->Reset();
+            report->nKeepPrevious = 1; // have to keep the previous since aggregating results
+        }
     }
 
     virtual bool CheckCollision(KinBodyConstPtr pbody1, CollisionReportPtr report) override
     {
         EnvironmentLock lockenv(GetMutex());
         CHECK_COLLISION_BODY(pbody1);
-        return _pCurrentChecker->CheckCollision(pbody1,report);
+        OPENRAVE_ASSERT_FORMAT(_vCollisionCheckers.size() > 0 && !!_vCollisionCheckers.front(), "CheckCollision is called without the default checker for env=%s.", GetNameId(), ORE_NotInitialized);
+        const bool bAllLinkCollisions = !!(_vCollisionCheckers.front()->GetCollisionOptions()&CO_AllLinkCollisions);
+        CollisionReportKeepSaver reportsaver(report);
+        _InitializeForCollisionReportAccumulation(report, bAllLinkCollisions);
+        bool bCollision = false;
+        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+            if( pChecker->CheckCollision(pbody1, report) ) {
+                if( !bAllLinkCollisions ) {
+                    return true;
+                }
+                bCollision = true;
+            }
+        }
+        return bCollision;
     }
 
     virtual bool CheckCollision(KinBodyConstPtr pbody1, KinBodyConstPtr pbody2, CollisionReportPtr report) override
@@ -1519,14 +1600,40 @@ public:
         EnvironmentLock lockenv(GetMutex());
         CHECK_COLLISION_BODY(pbody1);
         CHECK_COLLISION_BODY(pbody2);
-        return _pCurrentChecker->CheckCollision(pbody1,pbody2,report);
+        OPENRAVE_ASSERT_FORMAT(_vCollisionCheckers.size() > 0 && !!_vCollisionCheckers.front(), "CheckCollision is called without the default checker for env=%s.", GetNameId(), ORE_NotInitialized);
+        const bool bAllLinkCollisions = !!(_vCollisionCheckers.front()->GetCollisionOptions()&CO_AllLinkCollisions);
+        CollisionReportKeepSaver reportsaver(report);
+        _InitializeForCollisionReportAccumulation(report, bAllLinkCollisions);
+        bool bCollision = false;
+        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+            if( pChecker->CheckCollision(pbody1,pbody2,report) ) {
+                if( !bAllLinkCollisions ) {
+                    return true;
+                }
+                bCollision = true;
+            }
+        }
+        return bCollision;
     }
 
     virtual bool CheckCollision(KinBody::LinkConstPtr plink, CollisionReportPtr report ) override
     {
         EnvironmentLock lockenv(GetMutex());
         CHECK_COLLISION_BODY(plink->GetParent());
-        return _pCurrentChecker->CheckCollision(plink,report);
+        OPENRAVE_ASSERT_FORMAT(_vCollisionCheckers.size() > 0 && !!_vCollisionCheckers.front(), "CheckCollision is called without the default checker for env=%s.", GetNameId(), ORE_NotInitialized);
+        const bool bAllLinkCollisions = !!(_vCollisionCheckers.front()->GetCollisionOptions()&CO_AllLinkCollisions);
+        CollisionReportKeepSaver reportsaver(report);
+        _InitializeForCollisionReportAccumulation(report, bAllLinkCollisions);
+        bool bCollision = false;
+        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+            if( pChecker->CheckCollision(plink,report) ) {
+                if( !bAllLinkCollisions ) {
+                    return true;
+                }
+                bCollision = true;
+            }
+        }
+        return bCollision;
     }
 
     virtual bool CheckCollision(KinBody::LinkConstPtr plink1, KinBody::LinkConstPtr plink2, CollisionReportPtr report) override
@@ -1534,7 +1641,20 @@ public:
         EnvironmentLock lockenv(GetMutex());
         CHECK_COLLISION_BODY(plink1->GetParent());
         CHECK_COLLISION_BODY(plink2->GetParent());
-        return _pCurrentChecker->CheckCollision(plink1,plink2,report);
+        OPENRAVE_ASSERT_FORMAT(_vCollisionCheckers.size() > 0 && !!_vCollisionCheckers.front(), "CheckCollision is called without the default checker for env=%s.", GetNameId(), ORE_NotInitialized);
+        const bool bAllLinkCollisions = !!(_vCollisionCheckers.front()->GetCollisionOptions()&CO_AllLinkCollisions);
+        CollisionReportKeepSaver reportsaver(report);
+        _InitializeForCollisionReportAccumulation(report, bAllLinkCollisions);
+        bool bCollision = false;
+        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+            if( pChecker->CheckCollision(plink1,plink2,report) ) {
+                if( !bAllLinkCollisions ) {
+                    return true;
+                }
+                bCollision = true;
+            }
+        }
+        return bCollision;
     }
 
     virtual bool CheckCollision(KinBody::LinkConstPtr plink, KinBodyConstPtr pbody, CollisionReportPtr report) override
@@ -1542,52 +1662,91 @@ public:
         EnvironmentLock lockenv(GetMutex());
         CHECK_COLLISION_BODY(plink->GetParent());
         CHECK_COLLISION_BODY(pbody);
-        return _pCurrentChecker->CheckCollision(plink,pbody,report);
+        OPENRAVE_ASSERT_FORMAT(_vCollisionCheckers.size() > 0 && !!_vCollisionCheckers.front(), "CheckCollision is called without the default checker for env=%s.", GetNameId(), ORE_NotInitialized);
+        const bool bAllLinkCollisions = !!(_vCollisionCheckers.front()->GetCollisionOptions()&CO_AllLinkCollisions);
+        CollisionReportKeepSaver reportsaver(report);
+        _InitializeForCollisionReportAccumulation(report, bAllLinkCollisions);
+        bool bCollision = false;
+        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+            if( pChecker->CheckCollision(plink,pbody,report) ) {
+                if( !bAllLinkCollisions ) {
+                    return true;
+                }
+                bCollision = true;
+            }
+        }
+        return bCollision;
     }
 
     virtual bool CheckCollision(KinBody::LinkConstPtr plink, const std::vector<KinBodyConstPtr>& vbodyexcluded, const std::vector<KinBody::LinkConstPtr>& vlinkexcluded, CollisionReportPtr report) override
     {
         EnvironmentLock lockenv(GetMutex());
         CHECK_COLLISION_BODY(plink->GetParent());
-        return _pCurrentChecker->CheckCollision(plink,vbodyexcluded,vlinkexcluded,report);
+        OPENRAVE_ASSERT_FORMAT(_vCollisionCheckers.size() > 0 && !!_vCollisionCheckers.front(), "CheckCollision is called without the default checker for env=%s.", GetNameId(), ORE_NotInitialized);
+        const bool bAllLinkCollisions = !!(_vCollisionCheckers.front()->GetCollisionOptions()&CO_AllLinkCollisions);
+        CollisionReportKeepSaver reportsaver(report);
+        _InitializeForCollisionReportAccumulation(report, bAllLinkCollisions);
+        bool bCollision = false;
+        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+            if( pChecker->CheckCollision(plink,vbodyexcluded,vlinkexcluded,report) ) {
+                if( !bAllLinkCollisions ) {
+                    return true;
+                }
+                bCollision = true;
+            }
+        }
+        return bCollision;
     }
 
     virtual bool CheckCollision(KinBodyConstPtr pbody, const std::vector<KinBodyConstPtr>& vbodyexcluded, const std::vector<KinBody::LinkConstPtr>& vlinkexcluded, CollisionReportPtr report) override
     {
         EnvironmentLock lockenv(GetMutex());
         CHECK_COLLISION_BODY(pbody);
-        return _pCurrentChecker->CheckCollision(pbody,vbodyexcluded,vlinkexcluded,report);
+        OPENRAVE_ASSERT_FORMAT(_vCollisionCheckers.size() > 0 && !!_vCollisionCheckers.front(), "CheckCollision is called without the default checker for env=%s.", GetNameId(), ORE_NotInitialized);
+        const bool bAllLinkCollisions = !!(_vCollisionCheckers.front()->GetCollisionOptions()&CO_AllLinkCollisions);
+        CollisionReportKeepSaver reportsaver(report);
+        _InitializeForCollisionReportAccumulation(report, bAllLinkCollisions);
+        bool bCollision = false;
+        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+            if( pChecker->CheckCollision(pbody,vbodyexcluded,vlinkexcluded,report) ) {
+                if( !bAllLinkCollisions ) {
+                    return true;
+                }
+                bCollision = true;
+            }
+        }
+        return bCollision;
     }
 
     virtual bool CheckCollision(const RAY& ray, KinBody::LinkConstPtr plink, CollisionReportPtr report) override
     {
         EnvironmentLock lockenv(GetMutex());
         CHECK_COLLISION_BODY(plink->GetParent());
-        return _pCurrentChecker->CheckCollision(ray,plink,report);
+        return GetCollisionChecker()->CheckCollision(ray,plink,report);
     }
     virtual bool CheckCollision(const RAY& ray, KinBodyConstPtr pbody, CollisionReportPtr report) override
     {
         EnvironmentLock lockenv(GetMutex());
         CHECK_COLLISION_BODY(pbody);
-        return _pCurrentChecker->CheckCollision(ray,pbody,report);
+        return GetCollisionChecker()->CheckCollision(ray,pbody,report);
     }
     virtual bool CheckCollision(const RAY& ray, CollisionReportPtr report) override
     {
-        return _pCurrentChecker->CheckCollision(ray,report);
+        return GetCollisionChecker()->CheckCollision(ray,report);
     }
 
     virtual bool CheckCollision(const TriMesh& trimesh, KinBodyConstPtr pbody, CollisionReportPtr report) override
     {
         EnvironmentLock lockenv(GetMutex());
         CHECK_COLLISION_BODY(pbody);
-        return _pCurrentChecker->CheckCollision(trimesh,pbody,report);
+        return GetCollisionChecker()->CheckCollision(trimesh,pbody,report);
     }
 
     virtual bool CheckStandaloneSelfCollision(KinBodyConstPtr pbody, CollisionReportPtr report) override
     {
         EnvironmentLock lockenv(GetMutex());
         CHECK_COLLISION_BODY(pbody);
-        return _pCurrentChecker->CheckStandaloneSelfCollision(pbody,report);
+        return GetCollisionChecker()->CheckStandaloneSelfCollision(pbody,report);
     }
 
     virtual void StepSimulation(dReal fTimeStep) override
@@ -3764,14 +3923,16 @@ protected:
         body.ReleaseAllGrabbed();
 
         // If there is a collision checker on the current environment, ensure that we unregister this body
-        if (!!_pCurrentChecker) {
-            _pCurrentChecker->RemoveKinBody(pbodyref);
+        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+            if( !!pChecker ) {
+                pChecker->RemoveKinBody(pbodyref);
+            }
         }
 
         // If the body has a self-collision checker that differs from the env checker, need to remove from that as well
-        const CollisionCheckerBasePtr& pSelfColChecker = body.GetSelfCollisionChecker();
-        if (!!pSelfColChecker && pSelfColChecker != _pCurrentChecker) {
-            pSelfColChecker->RemoveKinBody(pbodyref);
+        CollisionCheckerBasePtr pSelfChecker = body.GetSelfCollisionChecker();
+        if( !!pSelfChecker && std::find(_vCollisionCheckers.begin(), _vCollisionCheckers.end(), pSelfChecker) == _vCollisionCheckers.end() ) {
+            pSelfChecker->RemoveKinBody(pbodyref);
         }
 
         // If this body has ever been grabbed, then it's possible that it exists in the collision checker of whatever body grabbed it.
@@ -3781,7 +3942,7 @@ protected:
             for (KinBodyPtr& potherbody : _vecbodies) {
                 if (!!potherbody && pbodyref != potherbody) {
                     const CollisionCheckerBasePtr& pOtherSelfColChecker = potherbody->GetSelfCollisionChecker();
-                    if (!!pOtherSelfColChecker && pOtherSelfColChecker != _pCurrentChecker) {
+                    if (!!pOtherSelfColChecker && pOtherSelfColChecker != GetCollisionChecker()) {
                         pOtherSelfColChecker->RemoveKinBody(pbodyref); // should be okay to call RemoveKinBody even when the pbodyref has not been added to the pOtherSelfColChecker
                     }
                 }
@@ -3853,7 +4014,7 @@ protected:
 
         std::lock_guard<std::mutex> lockinit(_mutexInit);
         if( !bCheckSharedResources ) {
-            SetCollisionChecker(CollisionCheckerBasePtr());
+            // no need to null set of the default collision checker here, since _vCollisionCheckers and _vCollisionCheckerGroupNames are cleared in Destroy, and the later collision checker cloning code will take care.
             SetPhysicsEngine(PhysicsEngineBasePtr());
         }
 
@@ -3927,20 +4088,50 @@ protected:
 
         bool bCollisionCheckerChanged = false;
         if( !!r->GetCollisionChecker() ) {
-            if( !bCheckSharedResources || (!!_pCurrentChecker && _pCurrentChecker->GetXMLId() != r->GetCollisionChecker()->GetXMLId()) ) {
-                try {
-                    CollisionCheckerBasePtr p = RaveCreateCollisionChecker(shared_from_this(),r->GetCollisionChecker()->GetXMLId());
-                    p->Clone(r->GetCollisionChecker(),options);
-                    SetCollisionChecker(p);
-                    bCollisionCheckerChanged = true;
+            const bool bIsDifferentGroupNames = (r->_vCollisionCheckerGroupNames != _vCollisionCheckerGroupNames);
+            if( bIsDifferentGroupNames ) {
+                for(CollisionCheckerBasePtr& pExistingChecker : _vCollisionCheckers) {
+                    if( !!pExistingChecker ) {
+                        pExistingChecker->DestroyEnvironment(); // release resources like every other checker-replacement path
+                    }
                 }
-                catch(const std::exception& ex) {
-                    throw OPENRAVE_EXCEPTION_FORMAT(_("failed to clone collision checker '%s': %s"), r->GetCollisionChecker()->GetXMLId()%ex.what(),ORE_InvalidPlugin);
+                _vCollisionCheckerGroupNames = r->_vCollisionCheckerGroupNames;
+                _vCollisionCheckers.clear();
+                for(int iChecker = 0; iChecker < (int)r->_vCollisionCheckerGroupNames.size(); ++iChecker) {
+                    _vCollisionCheckers.push_back(CollisionCheckerBasePtr());
+                }
+            }
+            std::vector<CollisionCheckerBasePtr> vInputCheckers;
+            r->GetCollisionCheckers(vInputCheckers);
+            for(int iChecker = 0; iChecker < (int)r->_vCollisionCheckerGroupNames.size(); ++iChecker) {
+                const CollisionCheckerBasePtr pInputChecker = vInputCheckers.at(iChecker);
+                if( !pInputChecker ) {
+                    throw OPENRAVE_EXCEPTION_FORMAT0(_("failed to clone collision checker since the original checker is null '%s'"),ORE_InvalidPlugin);
+                }
+                CollisionCheckerBasePtr pTestChecker = GetCollisionCheckerByGroupName(r->_vCollisionCheckerGroupNames.at(iChecker));
+                if( !bCheckSharedResources || bIsDifferentGroupNames || (!!pTestChecker && pTestChecker->GetXMLId() != pInputChecker->GetXMLId()) ) {
+                    try {
+                        CollisionCheckerBasePtr p = RaveCreateCollisionChecker(shared_from_this(),pInputChecker->GetXMLId());
+                        p->Clone(pInputChecker,options);
+                        SetCollisionCheckerByGroupName(r->_vCollisionCheckerGroupNames.at(iChecker), p);
+                        bCollisionCheckerChanged = true;
+                    }
+                    catch(const std::exception& ex) {
+                        throw OPENRAVE_EXCEPTION_FORMAT(_("failed to clone collision checker '%s': %s"), r->GetCollisionChecker()->GetXMLId()%ex.what(),ORE_InvalidPlugin);
+                    }
                 }
             }
         }
         else {
-            SetCollisionChecker(CollisionCheckerBasePtr());
+            SetCollisionChecker(RaveCreateCollisionChecker(shared_from_this(), "GenericCollisionChecker"));
+            // shrink to the default checker only, destroying the per-group checkers
+            for(size_t iChecker = 1; iChecker < _vCollisionCheckers.size(); ++iChecker) {
+                if( !!_vCollisionCheckers[iChecker] ) {
+                    _vCollisionCheckers[iChecker]->DestroyEnvironment();
+                }
+            }
+            _vCollisionCheckers.resize(1);
+            _vCollisionCheckerGroupNames.resize(1);
         }
 
         bool bPhysicsEngineChanged = false;
@@ -4075,7 +4266,9 @@ protected:
                     const int envBodyIndex = body.GetEnvironmentBodyIndex();
                     KinBodyPtr pnewbody = _vecbodies.at(envBodyIndex);
                     if( bCollisionCheckerChanged ) {
-                        GetCollisionChecker()->InitKinBody(pnewbody);
+                        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+                            pChecker->InitKinBody(pnewbody);
+                        }
                     }
                     if( bPhysicsEngineChanged ) {
                         GetPhysicsEngine()->InitKinBody(pnewbody);
@@ -4117,7 +4310,9 @@ protected:
                 const int envBodyIndex = body.GetEnvironmentBodyIndex();
                 KinBodyPtr pnewbody = _vecbodies.at(envBodyIndex);
                 pnewbody->_ComputeInternalInformation();
-                GetCollisionChecker()->InitKinBody(pnewbody);
+                for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+                    pChecker->InitKinBody(pnewbody);
+                }
                 GetPhysicsEngine()->InitKinBody(pnewbody);
                 pnewbody->__hashKinematicsGeometryDynamics = body.__hashKinematicsGeometryDynamics;
                 if( pnewbody->IsRobot() ) {
@@ -4816,7 +5011,8 @@ protected:
     uint64_t _nSimStartTime;
     int _nBodiesModifiedStamp;     ///< incremented every tiem bodies vector is modified
 
-    CollisionCheckerBasePtr _pCurrentChecker;
+    std::vector<std::string> _vCollisionCheckerGroupNames; //< group names of collision checkers used. "" group is for regular
+    std::vector<CollisionCheckerBasePtr> _vCollisionCheckers; //< vector of collision checkers. size and order are same as _vCollisionCheckerGroupNames.
     PhysicsEngineBasePtr _pPhysicsEngine;
 
     boost::shared_ptr<std::thread> _threadSimulation;                      ///< main loop for environment simulation

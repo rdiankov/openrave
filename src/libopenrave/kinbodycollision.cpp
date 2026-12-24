@@ -199,11 +199,15 @@ bool KinBody::CheckLinkCollision(int ilinkindex, const Transform& tlinktrans, Ki
     if( plink->IsEnabled() ) {
         boost::shared_ptr<TransformSaver<LinkPtr> > linksaver(new TransformSaver<LinkPtr>(plink)); // gcc optimization bug when linksaver is on stack?
         plink->SetTransform(tlinktrans);
-        if( pchecker->CheckCollision(LinkConstPtr(plink),pbody,report) ) {
-            if( !bAllLinkCollisions ) { // if checking all collisions, have to continue
-                return true;
+        std::vector<CollisionCheckerBasePtr> vCheckers;
+        GetEnv()->GetCollisionCheckers(vCheckers);
+        for(const CollisionCheckerBasePtr& pCollisionChecker : vCheckers) {
+            if( pCollisionChecker->CheckCollision(LinkConstPtr(plink),pbody,report) ) {
+                if( !bAllLinkCollisions ) { // if checking all collisions, have to continue
+                    return true;
+                }
+                bincollision = true;
             }
-            bincollision = true;
         }
     }
 
@@ -239,11 +243,15 @@ bool KinBody::CheckLinkCollision(int ilinkindex, KinBodyConstPtr pbody, Collisio
     }
     bool bincollision = false;
     if( plink->IsEnabled() ) {
-        if( pchecker->CheckCollision(LinkConstPtr(plink),pbody,report) ) {
-            if( !bAllLinkCollisions ) { // if checking all collisions, have to continue
-                return true;
+        std::vector<CollisionCheckerBasePtr> vCheckers;
+        GetEnv()->GetCollisionCheckers(vCheckers);
+        for(const CollisionCheckerBasePtr& pCollisionChecker : vCheckers) {
+            if( pCollisionChecker->CheckCollision(LinkConstPtr(plink),pbody,report) ) {
+                if( !bAllLinkCollisions ) { // if checking all collisions, have to continue
+                    return true;
+                }
+                bincollision = true;
             }
-            bincollision = true;
         }
     }
 
@@ -280,11 +288,15 @@ bool KinBody::CheckLinkCollision(int ilinkindex, const Transform& tlinktrans, Co
     if( plink->IsEnabled() ) {
         boost::shared_ptr<TransformSaver<LinkPtr> > linksaver(new TransformSaver<LinkPtr>(plink)); // gcc optimization bug when linksaver is on stack?
         plink->SetTransform(tlinktrans);
-        if( pchecker->CheckCollision(LinkConstPtr(plink),report) ) {
-            if( !bAllLinkCollisions ) { // if checking all collisions, have to continue
-                return true;
+        std::vector<CollisionCheckerBasePtr> vCheckers;
+        GetEnv()->GetCollisionCheckers(vCheckers);
+        for(const CollisionCheckerBasePtr& pCollisionChecker : vCheckers) {
+            if( pCollisionChecker->CheckCollision(LinkConstPtr(plink),report) ) {
+                if( !bAllLinkCollisions ) { // if checking all collisions, have to continue
+                    return true;
+                }
+                bincollision = true;
             }
-            bincollision = true;
         }
     }
 
@@ -334,11 +346,15 @@ bool KinBody::CheckLinkCollision(int ilinkindex, CollisionReportPtr report)
     }
     bool bincollision = false;
     if( plink->IsEnabled() ) {
-        if( pchecker->CheckCollision(LinkConstPtr(plink),report) ) {
-            if( !bAllLinkCollisions ) { // if checking all collisions, have to continue
-                return true;
+        std::vector<CollisionCheckerBasePtr> vCheckers;
+        GetEnv()->GetCollisionCheckers(vCheckers);
+        for(const CollisionCheckerBasePtr& pCollisionChecker : vCheckers) {
+            if( pCollisionChecker->CheckCollision(LinkConstPtr(plink),report) ) {
+                if( !bAllLinkCollisions ) { // if checking all collisions, have to continue
+                    return true;
+                }
+                bincollision = true;
             }
-            bincollision = true;
         }
     }
 
