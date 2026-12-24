@@ -76,14 +76,22 @@ void FCLSpace::ReloadKinBodyLinks(KinBodyConstPtr pbody, FCLKinBodyInfoPtr pinfo
 
     pinfo->vlinks.clear();
     pinfo->vlinks.reserve(pbody->GetLinks().size());
+    pinfo->bHasGeometries = false;
+
     FOREACHC(itlink, pbody->GetLinks()) {
         const KinBody::LinkPtr& plink = *itlink;
         boost::shared_ptr<FCLKinBodyInfo::LinkInfo> linkinfo(new FCLKinBodyInfo::LinkInfo(plink));
 
         fcl::AABB enclosingBV;
 
+        // if the link carries the group (0: non-safety, 1: safety, -1: not carried), its safety classification must match the checker; otherwise safety and non-safety geometry would be silently mixed.
+        const int nLinkGroupSafetyState = plink->GetGroupSafetyState(pinfo->_geometrygroup);
+        if( nLinkGroupSafetyState >= 0 && (nLinkGroupSafetyState == 1) != _bIsSafetyGeometryChecker ) {
+            throw OpenRAVE::OpenRAVEException(str(boost::format("env=%s, geometry group '%s' of body '%s' link '%s': the link's safety classification (%d) of the group does not match the collision checker (isSafetyGeometryChecker=%d); safety geometry can only be checked by a safety geometry collision checker, and vice versa")%_penv->GetNameId()%pinfo->_geometrygroup%pbody->GetName()%plink->GetName()%nLinkGroupSafetyState%(int)_bIsSafetyGeometryChecker), OpenRAVE::ORE_InvalidState);
+        }
+
         // Glue code for a unified access to geometries
-        if(pinfo->_geometrygroup.size() > 0 && plink->GetGroupNumGeometries(pinfo->_geometrygroup) >= 0) {
+        if(nLinkGroupSafetyState >= 0) {
             const std::vector<KinBody::GeometryInfoPtr>& vgeometryinfos = plink->GetGeometriesFromGroup(pinfo->_geometrygroup);
             FOREACH(itgeominfo, vgeometryinfos) {
                 const KinBody::GeometryInfoPtr& pgeominfo = *itgeominfo;
@@ -120,7 +128,10 @@ void FCLSpace::ReloadKinBodyLinks(KinBodyConstPtr pbody, FCLKinBodyInfoPtr pinfo
             }
             linkinfo->bFromExtraGeometries = true;
         }
-        else {
+        else if ( !_bIsSafetyGeometryChecker ) {
+            // The link does not carry the requested group.
+            // For non-safety checkers (including the empty/default group), fall back to the link's active geometry.
+            // e.g., a "padding" group of one body be checked against the "self"/active geometry of another.
             const std::vector<KinBody::Link::GeometryPtr> & vgeometries = plink->GetGeometries();
             FOREACH(itgeom, vgeometries) {
                 const KinBody::GeometryPtr& pgeom = *itgeom;
@@ -152,6 +163,10 @@ void FCLSpace::ReloadKinBodyLinks(KinBodyConstPtr pbody, FCLKinBodyInfoPtr pinfo
             }
             linkinfo->bFromExtraGeometries = false;
         }
+        else {
+            // safety geometry checker and this link does not carry the group.
+            // this collision checker skips this link so that safety collision checking only happens between bodies that opt in by carrying the group.
+        }
 
         if( linkinfo->vgeoms.size() == 0 ) {
             RAVELOG_DEBUG_FORMAT("env=%s, Initializing body '%s' (index=%d) link '%s' with 0 geometries (env %d) (userdatakey %s, group=%s, bodygroup=%s)", _penv->GetNameId()%pbody->GetName()%pbody->GetEnvironmentBodyIndex()%plink->GetName()%_penv->GetId()%_userdatakey%_geometrygroup%pinfo->_geometrygroup);
@@ -167,6 +182,7 @@ void FCLSpace::ReloadKinBodyLinks(KinBodyConstPtr pbody, FCLKinBodyInfoPtr pinfo
 
         linkinfo->nLastStamp = pinfo->nLastStamp;
         linkinfo->bodylinkname = pbody->GetName() + "/" + plink->GetName();
+        pinfo->bHasGeometries |= !linkinfo->vgeoms.empty();
         pinfo->vlinks.push_back(linkinfo);
 #ifdef FCLRAVE_COLLISION_OBJECTS_STATISTICS
         RAVELOG_DEBUG_FORMAT("FCLSPACECOLLISIONOBJECT|%s|%s", linkinfo->linkBV.second.get()%linkinfo->bodylinkname);
@@ -355,11 +371,11 @@ std::string const& FCLSpace::GetBVHRepresentation() const {
 void FCLSpace::Synchronize()
 {
     // We synchronize only the initialized bodies, which differs from oderave
-    for (const KinBodyConstPtr& pbody : _vecInitializedBodies) {
-        if (!pbody) {
+    for (int envBodyIndex = 0; envBodyIndex < (int)_vecInitializedBodies.size(); ++envBodyIndex) {
+        if (!_vecInitializedBodies[envBodyIndex] || CanSkip(envBodyIndex)) {
             continue;
         }
-        Synchronize(*pbody);
+        Synchronize(*_vecInitializedBodies[envBodyIndex]);
     }
 }
 

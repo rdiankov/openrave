@@ -3293,6 +3293,10 @@ public:
     /// \brief Returns the self-collision checker set specifically for this robot. If none has been set, return empty.
     virtual const CollisionCheckerBasePtr& GetSelfCollisionChecker() const;
 
+    /// \brief Get the names of the safety geometry groups that have geometries in any link of this body.
+    /// \param[out] vGroupNames : empty if this body has no safety geometries.
+    /// \throw ORE_InvalidState if this body is in the environment, but the environment has no collision checker for a group
+    void GetSafetyGeometryGroups(std::vector<std::string>& vGroupNames) const;
 
     /// Collision checking utilities that use internal structures of the kinbody like grabbed info or the self-collision checker.
     /// @name Collision Checking Utilities
@@ -3777,7 +3781,6 @@ protected:
     /// recomputes the hashes if geometry changed.
     /// The Prop_LinkTransforms callbacks are not called while _bSuppressLinkTransformPropagation is set.
     virtual void _PostprocessChangedParameters(uint32_t parameters);
-
 
     /// \brief Throws ORE_InvalidState if the given geometry group name is already stored with the other safety
     ///        classification on another link of this body. Call before storing the group so that a rejected group is not stored.

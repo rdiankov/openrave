@@ -465,11 +465,15 @@ bool FCLCollisionChecker::CheckCollision(KinBodyConstPtr pbody, std::vector<KinB
         return false;
     }
 
+    std::vector<int> attachedBodyIndices;
+    pbody->GetAttachedEnvironmentBodyIndices(attachedBodyIndices);
+    if( _fclspace->CanSkip(pbody->GetEnvironmentBodyIndex()) && std::all_of(attachedBodyIndices.begin(), attachedBodyIndices.end(), [this](const int envBodyIndex) { return _fclspace->CanSkip(envBodyIndex); }) ) {
+        return false; // neither the body nor its attached bodies have a geometry in the group
+    }
+
     _fclspace->Synchronize();
     FCLCollisionManagerInstance& bodyManager = _GetBodyManager(pbody, !!(_options & OpenRAVE::CO_ActiveDOFs));
 
-    std::vector<int> attachedBodyIndices;
-    pbody->GetAttachedEnvironmentBodyIndices(attachedBodyIndices);
     FCLCollisionManagerInstance& envManager = _GetEnvManager(attachedBodyIndices);
 
     CollisionCallbackData query(shared_checker(), report, vbodyexcluded, vlinkexcluded);

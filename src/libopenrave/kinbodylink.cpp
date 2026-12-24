@@ -944,6 +944,8 @@ void KinBody::Link::SetSafetyGroupGeometries(const std::string& groupname, const
 {
     GetParent()->_CheckExtraGeometryGroupConflictWithOtherLinks(GetIndex(), groupname, /*bSafetyGroup*/ true); // validate before mutating so that a rejected group is not stored
     _SetSafetyGroupGeometriesNoPostprocess(groupname, geometries);
+    // if this throws, the geometries stay stored so that GetSafetyGeometryGroups can report that their checker is missing
+    GetParent()->GetEnv()->EnsureSafetyCollisionCheckers(*GetParent()); // before postprocess so that the change callbacks observe the per-group safety checkers already created
     GetParent()->_PostprocessChangedParameters(Prop_LinkGeometryGroup|Prop_LinkSafetyGeometryGroup); // have to notify collision checkers that the geometry info they are caching could have changed.
 }
 

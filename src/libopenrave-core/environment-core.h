@@ -1036,16 +1036,7 @@ public:
             _AddKinBodyInternal(pbody, newBodyIndex);
             _nBodiesModifiedStamp++;
         }
-        pbody->_ComputeInternalInformation();
-        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
-            pChecker->InitKinBody(pbody);
-        }
-        CollisionCheckerBasePtr pSelfChecker = pbody->GetSelfCollisionChecker();
-        if( !!pSelfChecker && std::find(_vCollisionCheckers.begin(), _vCollisionCheckers.end(), pSelfChecker) == _vCollisionCheckers.end() ) {
-            // also initialize external collision checker if specified for this body
-            pSelfChecker->InitKinBody(pbody);
-        }
-        _pPhysicsEngine->InitKinBody(pbody);
+        _InitializeAddedKinBody(pbody);
         // send all the changed callbacks of the body since anything could have changed
         const uint32_t maskPotentialyChanged(0xffffffff&~KinBody::Prop_JointMimic& ~KinBody::Prop_LinkStatic& ~KinBody::Prop_BodyRemoved& ~KinBody::Prop_LinkGeometry& ~KinBody::Prop_LinkGeometryGroup& ~KinBody::Prop_LinkSafetyGeometryGroup& ~KinBody::Prop_LinkDynamics);
         pbody->_PostprocessChangedParameters(maskPotentialyChanged);
@@ -1080,16 +1071,7 @@ public:
             _AddKinBodyInternal(robot, newBodyIndex);
             _nBodiesModifiedStamp++;
         }
-        robot->_ComputeInternalInformation(); // have to do this after _vecbodies is added since SensorBase::SetName can call EnvironmentBase::GetSensor to initialize itself
-        for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
-            pChecker->InitKinBody(robot);
-        }
-        CollisionCheckerBasePtr pSelfChecker = robot->GetSelfCollisionChecker();
-        if( !!pSelfChecker && std::find(_vCollisionCheckers.begin(), _vCollisionCheckers.end(), pSelfChecker) == _vCollisionCheckers.end() ) {
-            // also initialize external collision checker if specified for this body
-            pSelfChecker->InitKinBody(robot);
-        }
-        _pPhysicsEngine->InitKinBody(robot);
+        _InitializeAddedKinBody(robot);
         // send all the changed callbacks of the body since anything could have changed
         const uint32_t maskPotentialyChanged(0xffffffff&~KinBody::Prop_JointMimic& ~KinBody::Prop_LinkStatic& ~KinBody::Prop_BodyRemoved& ~KinBody::Prop_LinkGeometry& ~KinBody::Prop_LinkGeometryGroup& ~KinBody::Prop_LinkSafetyGeometryGroup& ~KinBody::Prop_LinkDynamics);
         robot->_PostprocessChangedParameters(maskPotentialyChanged);
@@ -1497,6 +1479,7 @@ public:
         if( pOutputChecker == pInputChecker ) {
             return true;
         }
+        const bool bIsSafetyGeometryChecker = !!pOutputChecker && pOutputChecker->IsSafetyGeometryChecker();
         if( !!pOutputChecker ) {
             pOutputChecker->DestroyEnvironment();     // delete all resources
         }
@@ -1504,6 +1487,8 @@ public:
         if( !pOutputChecker ) {
             RAVELOG_DEBUG("disabling collisions\n");
             pOutputChecker = RaveCreateCollisionChecker(shared_from_this(),"GenericCollisionChecker");
+            // keep it a safety geometry checker, so that it is re-created by the type of the next default checker
+            pOutputChecker->SetSafetyGeometryChecker(bIsSafetyGeometryChecker);
         }
         else {
             RAVELOG_DEBUG_FORMAT("setting '%s' collision checker with groupname='%s'", pOutputChecker->GetXMLId() % groupname);
@@ -1521,6 +1506,18 @@ public:
     virtual bool SetCollisionCheckerByGroupName(const std::string& groupname, CollisionCheckerBasePtr pChecker) override
     {
         EnvironmentLock lockenv(GetMutex());
+        if( !_SetCollisionCheckerByGroupName(groupname, pChecker) ) {
+            return false;
+        }
+        if( groupname.empty() ) {
+            _UpdateSafetyCollisionCheckerTypes();
+        }
+        return true;
+    }
+
+    /// \brief set the collision checker of the group. assumes GetMutex() is locked.
+    bool _SetCollisionCheckerByGroupName(const std::string& groupname, const CollisionCheckerBasePtr& pChecker)
+    {
         const std::vector<std::string>::iterator itName = std::find(_vCollisionCheckerGroupNames.begin(), _vCollisionCheckerGroupNames.end(), groupname);
         if( itName != _vCollisionCheckerGroupNames.end() ) {
             const size_t iChecker = std::distance(_vCollisionCheckerGroupNames.begin(), itName);
@@ -1541,6 +1538,116 @@ public:
             _vCollisionCheckerGroupNames.push_back(groupname);
             return true;
         }
+    }
+
+    void EnsureSafetyCollisionCheckers(const KinBody& body) override
+    {
+        EnvironmentLock lockenv(GetMutex());
+        if( body.GetEnvironmentBodyIndex() == 0 ) {
+            return; // called again when the body is added
+        }
+        for(const KinBody::LinkPtr& plink : body.GetLinks()) {
+            for(const std::pair<const std::string, std::vector<KinBody::GeometryInfoPtr> >& groupPair : plink->GetInfo()._mapExtraGeometriesSafety) {
+                const std::string& groupname = groupPair.first;
+                const CollisionCheckerBasePtr pExistingChecker = GetCollisionCheckerByGroupName(groupname);
+                if( !pExistingChecker ) {
+                    _RemoveUnusedSafetyCollisionCheckers();
+                }
+                else if( pExistingChecker->GetXMLId() != "GenericCollisionChecker" || GetCollisionChecker()->GetXMLId() == "GenericCollisionChecker" ) {
+                    continue;
+                }
+                if( !_SetCollisionCheckerByGroupName(groupname, _CreateSafetyCollisionChecker(groupname)) ) {
+                    throw OPENRAVE_EXCEPTION_FORMAT(_("env=%s, failed to initialize the collision checker of safety geometry group '%s' for body '%s'"), GetNameId()%groupname%body.GetName(), ORE_InvalidState);
+                }
+            }
+        }
+    }
+
+    /// \brief create a collision checker of the safety geometry group with the type and the options of the default checker. assumes GetMutex() is locked.
+    /// \throw openrave_exception if it cannot be created, e.g. the type does not support safety geometry.
+    CollisionCheckerBasePtr _CreateSafetyCollisionChecker(const std::string& groupname)
+    {
+        const CollisionCheckerBasePtr pDefaultChecker = GetCollisionChecker();
+        if( !pDefaultChecker ) {
+            throw OPENRAVE_EXCEPTION_FORMAT(_("env=%s has no default collision checker, so cannot create the one of safety geometry group '%s'"), GetNameId()%groupname, ORE_InvalidState);
+        }
+        const std::string& xmlid = pDefaultChecker->GetXMLId();
+        if( xmlid == "GenericCollisionChecker" ) {
+            RAVELOG_WARN_FORMAT("env=%s, creating the collision checker of safety geometry group '%s' from GenericCollisionChecker, so it never finds collisions until the default checker is set", GetNameId()%groupname);
+        }
+        const CollisionCheckerBasePtr pChecker = RaveCreateCollisionChecker(shared_from_this(), xmlid);
+        if( !pChecker ) {
+            throw OPENRAVE_EXCEPTION_FORMAT(_("env=%s, failed to create collision checker '%s' of safety geometry group '%s'"), GetNameId()%xmlid%groupname, ORE_InvalidState);
+        }
+        pChecker->SetGeometryGroup(groupname);
+        pChecker->SetSafetyGeometryChecker(true);
+        // CO_ActiveDOFs skips links. if a caller has set it only temporarily to the default checker, nobody would reset it here.
+        pChecker->SetCollisionOptions(pDefaultChecker->GetCollisionOptions() & ~CO_ActiveDOFs);
+        return pChecker;
+    }
+
+    /// \brief re-create the safety collision checkers whose type is different from the default checker. assumes GetMutex() is locked.
+    ///        a checker is kept if the default checker cannot check safety geometries, so that the safety check does not get lost.
+    void _UpdateSafetyCollisionCheckerTypes()
+    {
+        const std::string xmlid = GetCollisionChecker()->GetXMLId();
+        if( xmlid == "GenericCollisionChecker" ) {
+            return;
+        }
+        for(size_t iChecker = 1; iChecker < _vCollisionCheckers.size(); ++iChecker) {
+            CollisionCheckerBasePtr& pChecker = _vCollisionCheckers[iChecker];
+            if( !pChecker || !pChecker->IsSafetyGeometryChecker() || pChecker->GetXMLId() == xmlid ) {
+                continue;
+            }
+            const std::string& groupname = _vCollisionCheckerGroupNames.at(iChecker);
+            CollisionCheckerBasePtr pNewChecker;
+            try {
+                if( !_SetCollisionChecker(pNewChecker, _CreateSafetyCollisionChecker(groupname), groupname) ) {
+                    throw OPENRAVE_EXCEPTION_FORMAT(_("env=%s, failed to initialize collision checker '%s' of safety geometry group '%s'"), GetNameId()%xmlid%groupname, ORE_InvalidState);
+                }
+            }
+            catch(const std::exception& ex) {
+                if( pChecker->GetXMLId() == "GenericCollisionChecker" ) {
+                    throw; // it never finds collisions, so must not be kept
+                }
+                RAVELOG_WARN_FORMAT("env=%s, keep collision checker '%s' of safety geometry group '%s', since cannot replace it by '%s': %s", GetNameId()%pChecker->GetXMLId()%groupname%xmlid%ex.what());
+                continue;
+            }
+            pChecker->DestroyEnvironment();
+            pChecker = pNewChecker;
+        }
+    }
+
+    /// \brief remove the safety collision checkers of the groups that no body has. assumes GetMutex() is locked.
+    void _RemoveUnusedSafetyCollisionCheckers()
+    {
+        for(size_t iChecker = _vCollisionCheckers.size(); iChecker-- > 1; ) {
+            const CollisionCheckerBasePtr pChecker = _vCollisionCheckers[iChecker];
+            if( !pChecker || !pChecker->IsSafetyGeometryChecker() || _HasSafetyGeometryGroup(_vCollisionCheckerGroupNames.at(iChecker)) ) {
+                continue;
+            }
+            RAVELOG_DEBUG_FORMAT("env=%s, remove the collision checker of unused safety geometry group '%s'", GetNameId()%_vCollisionCheckerGroupNames.at(iChecker));
+            pChecker->DestroyEnvironment();
+            _vCollisionCheckers.erase(_vCollisionCheckers.begin()+iChecker);
+            _vCollisionCheckerGroupNames.erase(_vCollisionCheckerGroupNames.begin()+iChecker);
+        }
+    }
+
+    /// \brief return true if any body in the environment has the safety geometry group. assumes GetMutex() is locked.
+    bool _HasSafetyGeometryGroup(const std::string& groupname) const
+    {
+        SharedLock lock(_mutexInterfaces);
+        for(const KinBodyPtr& pbody : _vecbodies) {
+            if( !pbody ) {
+                continue;
+            }
+            for(const KinBody::LinkPtr& plink : pbody->GetLinks()) {
+                if( plink->GetInfo()._mapExtraGeometriesSafety.count(groupname) > 0 ) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     virtual CollisionCheckerBasePtr GetCollisionChecker() const {
@@ -3886,6 +3993,30 @@ protected:
         _handlegenericcollisionchecker = RaveRegisterInterface(PT_CollisionChecker,"GenericCollisionChecker", RaveGetInterfaceHash(PT_CollisionChecker), GetHash(), CreateGenericCollisionChecker);
     }
 
+    /// \brief initializes a body that was just registered to _vecbodies. If it throws, unregisters the body so that a failed Add leaves no trace of it in the environment.
+    void _InitializeAddedKinBody(const KinBodyPtr& pbody)
+    {
+        try {
+            pbody->_ComputeInternalInformation(); // have to do this after _vecbodies is added since SensorBase::SetName can call EnvironmentBase::GetSensor to initialize itself
+            EnsureSafetyCollisionCheckers(*pbody);
+            for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
+                pChecker->InitKinBody(pbody);
+            }
+            CollisionCheckerBasePtr pSelfChecker = pbody->GetSelfCollisionChecker();
+            if( !!pSelfChecker && std::find(_vCollisionCheckers.begin(), _vCollisionCheckers.end(), pSelfChecker) == _vCollisionCheckers.end() ) {
+                // also initialize external collision checker if specified for this body
+                pSelfChecker->InitKinBody(pbody);
+            }
+            _pPhysicsEngine->InitKinBody(pbody);
+        }
+        catch(...) {
+            pbody->_DeinitializeInternalInformation(); // otherwise Prop_BodyRemoved is deferred until the next initialization
+            ExclusiveLock lock(_mutexInterfaces);
+            _InvalidateKinBodyFromEnvBodyIndex(pbody->GetEnvironmentBodyIndex());
+            throw;
+        }
+    }
+
     /// \brief invalidates a kinbody from _vecbodies
     /// \param[in] bodyIndex environment body index of kin body to be invalidated
     /// assumes environment and _mutexInterfaces are exclusively locked
@@ -4113,7 +4244,7 @@ protected:
                     try {
                         CollisionCheckerBasePtr p = RaveCreateCollisionChecker(shared_from_this(),pInputChecker->GetXMLId());
                         p->Clone(pInputChecker,options);
-                        SetCollisionCheckerByGroupName(r->_vCollisionCheckerGroupNames.at(iChecker), p);
+                        _SetCollisionCheckerByGroupName(r->_vCollisionCheckerGroupNames.at(iChecker), p); // the safety checkers are cloned one by one, so do not update their types here
                         bCollisionCheckerChanged = true;
                     }
                     catch(const std::exception& ex) {
@@ -4310,6 +4441,7 @@ protected:
                 const int envBodyIndex = body.GetEnvironmentBodyIndex();
                 KinBodyPtr pnewbody = _vecbodies.at(envBodyIndex);
                 pnewbody->_ComputeInternalInformation();
+                EnsureSafetyCollisionCheckers(*pnewbody);
                 for(const CollisionCheckerBasePtr& pChecker : _vCollisionCheckers) {
                     pChecker->InitKinBody(pnewbody);
                 }

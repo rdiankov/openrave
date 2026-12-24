@@ -246,9 +246,10 @@ void FCLCollisionManagerInstance::EnsureBodies(const std::vector<KinBodyConstPtr
     bool ensuredVecCachedBodies = false;
 
     // For each tracked body, ensure that we have all necessary collision info
-    for (const KinBodyConstPtr& pbody : vbodies) {
+    for (int envBodyIndex = 0; envBodyIndex < (int)vbodies.size(); ++envBodyIndex) {
+        const KinBodyConstPtr& pbody = vbodies[envBodyIndex];
         // Null bodies can be ignored
-        if (!pbody) {
+        if (!pbody || _fclspace.CanSkip(envBodyIndex)) {
             continue;
         }
         const KinBody& body = *pbody;
@@ -447,6 +448,9 @@ void FCLCollisionManagerInstance::Synchronize() {
     KinBodyConstPtr pbody;
     for (int bodyIndexCached = 1; bodyIndexCached < (int)_vecCachedBodies.size(); ++bodyIndexCached) {
         KinBodyCache& cache = _vecCachedBodies[bodyIndexCached];
+        if (!cache.IsValid() && cache.vcolobjs.empty()) {
+            continue; // the manager has nothing of this body
+        }
         pbody = cache.pwbody.lock();
         if (!pbody || pbody->GetEnvironmentBodyIndex() == 0) {
             // should happen when parts are removed

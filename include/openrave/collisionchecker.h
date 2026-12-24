@@ -224,6 +224,29 @@ public:
     /// \biref Gets the geometry group that a body is currently using
     virtual const std::string& GetBodyGeometryGroup(KinBodyConstPtr pbody) const OPENRAVE_DUMMY_IMPLEMENTATION;
 
+    /// \brief marks this checker as dedicated to safety geometry. the logic of the safety geometry check differs from that of non-safety geometry.
+    /// \throw OpenRAVEException ORE_NotImplemented when enabling it on a checker that does not override this to support safety geometry.
+    virtual void SetSafetyGeometryChecker(bool bIsSafetyGeometryChecker) {
+        if( bIsSafetyGeometryChecker ) {
+            throw OPENRAVE_EXCEPTION_FORMAT("collision checker '%s' does not support safety geometry", GetXMLId(), ORE_NotImplemented);
+        }
+        _bIsSafetyGeometryChecker = false;
+    }
+
+    /// \brief returns true if this checker is dedicated to safety geometry. see SetSafetyGeometryChecker.
+    inline bool IsSafetyGeometryChecker() const {
+        return _bIsSafetyGeometryChecker;
+    }
+
+    /// \brief clone. propagate the IsSafetyGeometryChecker status.
+    void Clone(InterfaceBaseConstPtr preference, int cloningoptions) override {
+        InterfaceBase::Clone(preference, cloningoptions);
+        CollisionCheckerBaseConstPtr r = OPENRAVE_DYNAMIC_POINTER_CAST<CollisionCheckerBase const>(preference);
+        if( !!r ) {
+            SetSafetyGeometryChecker(r->IsSafetyGeometryChecker()); // virtual call so that derived checkers also update their internal state
+        }
+    }
+
     /// \brief initialize the checker with the current environment and gather all current bodies in the environment and put them in its collision space
     virtual bool InitEnvironment() = 0;
 
@@ -350,6 +373,8 @@ protected:
     inline CollisionCheckerBaseConstPtr shared_collisionchecker_const() const {
         return boost::static_pointer_cast<CollisionCheckerBase const>(shared_from_this());
     }
+
+    bool _bIsSafetyGeometryChecker = false; ///< true if this checker is dedicated to safety geometry. see SetSafetyGeometryChecker.
 
 private:
     virtual const char* GetHash() const override {

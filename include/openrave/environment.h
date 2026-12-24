@@ -157,19 +157,19 @@ public:
     /// \anchor env_collision_checking
     //@{
 
-    /// \brief Set the default global environment collision checker
+    /// \brief Set the default global environment collision checker. The safety collision checkers follow its type, unless it cannot check safety geometries.
     virtual bool SetCollisionChecker(CollisionCheckerBasePtr pchecker)=0;
 
     /// \brief Set the global environment collision checker by geometry group name
     virtual bool SetCollisionCheckerByGroupName(const std::string& name, CollisionCheckerBasePtr pchecker)=0;
 
-    /// \brief Get the default global environment collision checker
+    /// \brief Get the default global environment collision checker. Assumes the environment is locked.
     virtual CollisionCheckerBasePtr GetCollisionChecker() const =0;
 
-    /// \brief Get the default global environment collision checker by geometry group name
+    /// \brief Get the global environment collision checker by geometry group name. Assumes the environment is locked.
     virtual CollisionCheckerBasePtr GetCollisionCheckerByGroupName(const std::string& name) const =0;
 
-    /// \brief Get all collision checkers in this env.
+    /// \brief Get all collision checkers in this env. Assumes the environment is locked.
     virtual void GetCollisionCheckers(std::vector<CollisionCheckerBasePtr>& vCheckers) const =0;
 
     /// \see CollisionCheckerBase::CheckCollision(KinBodyConstPtr,CollisionReportPtr)
@@ -1039,6 +1039,13 @@ public:
     /// \param vRemovedBodies the bodies removed from the environment in this operation
     /// \param updateMode one of UFIM_X
     virtual void UpdateFromInfo(const EnvironmentBaseInfo& info, std::vector<KinBodyPtr>& vCreatedBodies, std::vector<KinBodyPtr>& vModifiedBodies, std::vector<KinBodyPtr>& vRemovedBodies, UpdateFromInfoMode updateMode) = 0;
+
+    /// \brief Ensure that there is a collision checker for each safety geometry group of body. Called when the safety geometry groups of a body change.
+    ///
+    /// Does nothing if body is not in the environment, since it is called again when body is added.
+    /// The checkers have the type and the options of the default checker, except CO_ActiveDOFs. The checkers of the groups that no body has are removed when a new one is created.
+    /// \throw ORE_InvalidState if a checker cannot be created
+    virtual void EnsureSafetyCollisionCheckers(const KinBody& body) = 0;
 
     int _revision = 0;  ///< environment current revision
     std::string _description;   ///< environment description

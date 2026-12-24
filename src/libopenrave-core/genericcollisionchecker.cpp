@@ -127,6 +127,11 @@ public:
         return _geometrygroup;
     }
 
+    // accepted as the no-collision placeholder that the environment replaces once a real default checker exists
+    void SetSafetyGeometryChecker(bool bIsSafetyGeometryChecker) override {
+        _bIsSafetyGeometryChecker = bIsSafetyGeometryChecker;
+    }
+
     std::string _geometrygroup;
 };
 

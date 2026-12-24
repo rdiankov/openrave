@@ -100,19 +100,23 @@ protected:
     boost::function<void()> _fn;
 };
 
-/// \brief Collect the distinct safety geometry group names across the given links whose name starts with the given prefix.
-///
-/// \param[in] vlinks : links to scan.
-/// \param[out] vGroupNames : receives the matching safety geometry group names, deduplicated.
-static void _GetGeometryGroupNamesInLinks(const std::vector<KinBody::LinkPtr>& vlinks, std::vector<std::string>& vGroupNames)
+void KinBody::GetSafetyGeometryGroups(std::vector<std::string>& vGroupNames) const
 {
     vGroupNames.clear();
-    FOREACHC(itlink, vlinks) {
-        // also enumerate the safety geometry groups so that callers (e.g. collision checkers) see all groups
-        FOREACHC(itExtraGeom, (*itlink)->GetInfo()._mapExtraGeometriesSafety) {
-            if( (std::find(vGroupNames.begin(), vGroupNames.end(), itExtraGeom->first) == vGroupNames.end()) ) {
-                vGroupNames.push_back(itExtraGeom->first);
+    for(const LinkPtr& plink : _veclinks) {
+        for(const std::pair<const std::string, std::vector<GeometryInfoPtr> >& groupPair : plink->GetInfo()._mapExtraGeometriesSafety) {
+            // an emptied group has no geometry to check
+            if( !groupPair.second.empty() && std::find(vGroupNames.begin(), vGroupNames.end(), groupPair.first) == vGroupNames.end() ) {
+                vGroupNames.push_back(groupPair.first);
             }
+        }
+    }
+    if( GetEnvironmentBodyIndex() == 0 ) {
+        return; // the checkers are created when the body is added
+    }
+    for(const std::string& groupName : vGroupNames) {
+        if( !GetEnv()->GetCollisionCheckerByGroupName(groupName) ) {
+            throw OPENRAVE_EXCEPTION_FORMAT(_("env=%s, body '%s' has safety geometries in group '%s', but the environment has no collision checker for them"), GetEnv()->GetNameId()%GetName()%groupName, ORE_InvalidState);
         }
     }
 }

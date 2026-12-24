@@ -154,6 +154,7 @@ public:
         int nActiveDOFUpdateStamp = 0; ///< update stamp for when active dofs change of this body
 
         vector< boost::shared_ptr<LinkInfo> > vlinks; ///< info for every link of the kinbody
+        bool bHasGeometries = false; ///< true if any of vlinks has a geometry
 
         OpenRAVE::UserDataPtr _bodyAttachedCallback; ///< handle for the callback called when a body is attached or detached
         OpenRAVE::UserDataPtr _activeDOFsCallback; ///< handle for the callback called when a the activeDOFs have changed
@@ -195,6 +196,11 @@ public:
 
     const std::string& GetBodyGeometryGroup(const KinBody &body) const;
 
+    /// \brief mirrors CollisionCheckerBase::SetSafetyGeometryChecker of the owning collision checker
+    void SetIsSafetyGeometryChecker(bool bIsSafetyGeometryChecker) {
+        _bIsSafetyGeometryChecker = bIsSafetyGeometryChecker;
+    }
+
     // Set the current bvhRepresentation and reinitializes all the KinbodyInfo if needed
     void SetBVHRepresentation(std::string const &type);
 
@@ -220,6 +226,11 @@ public:
     const FCLKinBodyInfoPtr& GetInfo(const KinBody &body) const;
 
     void RemoveUserData(KinBodyConstPtr pbody);
+
+    /// \brief returns true if the checks can skip the body, since it has no geometry in the group of the safety geometry checker.
+    inline bool CanSkip(const int envBodyIndex) const {
+        return _bIsSafetyGeometryChecker && envBodyIndex < (int)_currentpinfo.size() && !!_currentpinfo[envBodyIndex] && !_currentpinfo[envBodyIndex]->bHasGeometries;
+    }
 
     /// \brief returns bodies initialized by this space. Note that some entries are null pointer.
     const std::vector<KinBodyConstPtr>& GetEnvBodies() const {
@@ -333,6 +344,7 @@ private:
     EnvironmentBasePtr _penv;
     std::string _userdatakey;
     std::string _geometrygroup;
+    bool _bIsSafetyGeometryChecker = false; ///< true if the owning collision checker is dedicated to safety geometry (see CollisionCheckerBase::SetSafetyGeometryChecker)
     //SynchronizeCallbackFn _synccallback;
 
     std::string _bvhRepresentation;

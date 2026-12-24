@@ -122,6 +122,12 @@ public:
         _pintchecker->SetGeometryGroup(groupname);
     }
 
+    void SetSafetyGeometryChecker(bool bIsSafetyGeometryChecker) override
+    {
+        _pintchecker->SetSafetyGeometryChecker(bIsSafetyGeometryChecker); // throws if the wrapped checker does not support safety geometry
+        _bIsSafetyGeometryChecker = bIsSafetyGeometryChecker;
+    }
+
     virtual const std::string& GetGeometryGroup() const
     {
         return _pintchecker->GetGeometryGroup();

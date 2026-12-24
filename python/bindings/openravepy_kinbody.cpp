@@ -4116,6 +4116,16 @@ PyInterfaceBasePtr PyKinBody::GetSelfCollisionChecker()
     return openravepy::toPyCollisionChecker(_pbody->GetSelfCollisionChecker(), _pyenv);
 }
 
+py::list PyKinBody::GetSafetyGeometryGroups()
+{
+    std::vector<std::string> vGroupNames;
+    _pbody->GetSafetyGeometryGroups(vGroupNames);
+    py::list ret;
+    for(const std::string& groupName : vGroupNames) {
+        ret.append(ConvertStringToUnicode(groupName));
+    }
+    return ret;
+}
 
 bool PyKinBody::CheckSelfCollision(PyCollisionReportPtr pyreport, PyCollisionCheckerBasePtr pycollisionchecker)
 {
@@ -6209,6 +6219,7 @@ void KinBodyInitializer::init_openravepy_kinbody()
                          .def("GetDOFDynamicAccelerationJerkLimits",&PyKinBody::GetDOFDynamicAccelerationJerkLimits, PY_ARGS("dofPositions","dofVelocities") DOXY_FN(KinBody,ComputeDynamicLimits))
                          .def("SetSelfCollisionChecker",&PyKinBody::SetSelfCollisionChecker,PY_ARGS("collisionchecker") DOXY_FN(KinBody,SetSelfCollisionChecker))
                          .def("GetSelfCollisionChecker", &PyKinBody::GetSelfCollisionChecker, /*PY_ARGS("collisionchecker")*/ DOXY_FN(KinBody,GetSelfCollisionChecker))
+                         .def("GetSafetyGeometryGroups", &PyKinBody::GetSafetyGeometryGroups, DOXY_FN(KinBody,GetSafetyGeometryGroups))
 #ifdef USE_PYBIND11_PYTHON_BINDINGS
                          .def("CheckSelfCollision", &PyKinBody::CheckSelfCollision,
                               "report"_a = py::none_(), // PyCollisionReportPtr(),
