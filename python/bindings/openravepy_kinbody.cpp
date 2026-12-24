@@ -3758,6 +3758,11 @@ bool PyKinBody::IsVisible() const
     return _pbody->IsVisible();
 }
 
+bool PyKinBody::SetSafetyGeometriesVisible(bool visible, const std::string& groupname)
+{
+    return _pbody->SetSafetyGeometriesVisible(visible, groupname);
+}
+
 bool PyKinBody::IsDOFRevolute(int dofindex) const
 {
     return _pbody->IsDOFRevolute(dofindex);
@@ -6124,6 +6129,7 @@ void KinBodyInitializer::init_openravepy_kinbody()
                          .def("IsEnabled",&PyKinBody::IsEnabled, DOXY_FN(KinBody,IsEnabled))
                          .def("SetVisible",&PyKinBody::SetVisible,PY_ARGS("visible") DOXY_FN(KinBody,SetVisible))
                          .def("IsVisible",&PyKinBody::IsVisible, DOXY_FN(KinBody,IsVisible))
+                         .def("SetSafetyGeometriesVisible",&PyKinBody::SetSafetyGeometriesVisible, PY_ARGS("visible") py::arg("groupname")="", DOXY_FN(KinBody,SetSafetyGeometriesVisible))
                          .def("IsDOFRevolute",&PyKinBody::IsDOFRevolute, PY_ARGS("dofindex") DOXY_FN(KinBody,IsDOFRevolute))
                          .def("IsDOFPrismatic",&PyKinBody::IsDOFPrismatic, PY_ARGS("dofindex") DOXY_FN(KinBody,IsDOFPrismatic))
                          .def("SetTransform",&PyKinBody::SetTransform,PY_ARGS("transform") DOXY_FN(KinBody,SetTransform))

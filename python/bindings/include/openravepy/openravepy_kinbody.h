@@ -273,6 +273,7 @@ public:
     bool IsEnabled() const;
     bool SetVisible(bool visible);
     bool IsVisible() const;
+    bool SetSafetyGeometriesVisible(bool visible, const std::string& groupname=std::string());
     bool IsDOFRevolute(int dofindex) const;
     bool IsDOFPrismatic(int dofindex) const;
     void SetTransform(py::object otransform);

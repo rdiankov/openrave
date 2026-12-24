@@ -977,7 +977,7 @@ int KinBody::Link::GetGroupNumGeometries(const std::string& groupname) const
     return -1;
 }
 
-bool KinBody::Link::SetSafetyGeometriesVisible(bool visible, const std::string& groupname)
+bool KinBody::Link::_SetSafetyGeometriesVisibleNoPostprocess(bool visible, const std::string& groupname)
 {
     bool bChanged = false;
     for( std::pair<const std::string, std::vector<GeometryInfoPtr> >& grouppair : _info._mapExtraGeometriesSafety ) {
@@ -991,6 +991,12 @@ bool KinBody::Link::SetSafetyGeometriesVisible(bool visible, const std::string& 
             }
         }
     }
+    return bChanged;
+}
+
+bool KinBody::Link::SetSafetyGeometriesVisible(bool visible, const std::string& groupname)
+{
+    const bool bChanged = _SetSafetyGeometriesVisibleNoPostprocess(visible, groupname);
     if( bChanged ) {
         // visibility is purely visual, so notify draw listeners (e.g. the viewer) without invalidating collision caches
         GetParent()->_PostprocessChangedParameters(Prop_LinkDraw);

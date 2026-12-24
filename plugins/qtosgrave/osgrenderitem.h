@@ -209,12 +209,20 @@ public:
     /// \brief mark crop margin to be rendered
     void SetCropContainerMarginsVisible(const std::string& linkName, const std::string& geometryName, const std::string& cropContainerMarginsType, bool visible);
 
+    /// \brief collects (linkindex, "groupname/geometryname") for every safety geometry node currently in the OSG graph
+    void GetRenderedSafetyGeometryNames(std::vector<std::pair<int, std::string> >& vnames) const;
+
 protected:
     /// \brief Calculate per-face normals from face vertices.
     //osg::ref_ptr<osg::Vec3Array> _GenerateNormals(const TriMesh&);
 
     virtual void _HandleGeometryChangedCallback();
     virtual void _HandleDrawChangedCallback();
+
+    /// \brief Builds a translucent overlay of the link's safety geometries (LinkInfo::_mapExtraGeometriesSafety)
+    ///        and attaches it under posglinktrans, in addition to the active geometries. Per-geometry
+    ///        visibility follows GeometryInfo::_bVisible, exactly like the active geometries.
+    void _AddSafetyGeometryOverlay(const KinBody::LinkPtr& porlink, OSGMatrixTransformPtr posglinktrans);
 
     /// \brief returns true if no dragger has been inserted above the body or any of its links.
     ///

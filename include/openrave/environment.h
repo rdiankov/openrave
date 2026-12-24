@@ -628,6 +628,19 @@ public:
     */
     virtual void GetBodiesWithReadableInterface(std::vector<KinBodyPtr>& bodies, const std::string& id, uint64_t timeout=0) const = 0;
 
+    /** \brief Sets the visibility of the safety geometries keyed on a body's safety geometry groups. <b>[multi-thread safe]</b>
+
+        Collects the safety geometry group names carried by \p pbody (or only \p groupname if given) and applies
+        KinBody::SetSafetyGeometriesVisible for those groups to every body in the environment, so that a robot's own
+        safety geometries and its environment safety bodies (e.g. safety walls) change together. Purely visual: posts
+        Prop_LinkDraw only and never invalidates collision caches.
+        \param pbody the body whose safety geometry groups are used as the key, typically the robot
+        \param visible new visibility flag applied to the safety geometries
+        \param groupname if non-empty, restricts to this group; has to be one of pbody's safety geometry groups, otherwise warns and returns false
+        \return true if any geometry's visibility actually changed
+    */
+    virtual bool SetRobotSafetyGeometriesVisible(KinBodyPtr pbody, bool visible, const std::string& groupname=std::string()) = 0;
+
     /// \brief Maps a function over the set of bodies in the environment. <b>[multi-thread safe]</b>
     ///
     /// A separate **interface mutex** is locked for reading the bodies.

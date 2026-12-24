@@ -1949,6 +1949,47 @@ public:
         }
     }
 
+    bool SetRobotSafetyGeometriesVisible(KinBodyPtr pbody, bool visible, const std::string& groupname=std::string()) override
+    {
+        OPENRAVE_ASSERT_FORMAT(!!pbody, "env='%s' needs a valid body to set the safety geometry visibility.", GetNameId(), ORE_InvalidArguments);
+        EnvironmentLock lockenv(GetMutex());
+
+        // collect the target safety geometry group names carried by the keying body
+        std::set<std::string> setGroupNames;
+        for(const KinBody::LinkPtr& plink : pbody->GetLinks()) {
+            for(const std::pair<const std::string, std::vector<KinBody::GeometryInfoPtr> >& grouppair : plink->GetInfo()._mapExtraGeometriesSafety) {
+                setGroupNames.insert(grouppair.first);
+            }
+        }
+        if( setGroupNames.empty() ) {
+            RAVELOG_WARN_FORMAT("env='%s', body '%s' has no safety geometry group, not changing any visibility.", GetNameId()%pbody->GetName());
+            return false;
+        }
+        if( !groupname.empty() ) {
+            if( setGroupNames.count(groupname) == 0 ) {
+                RAVELOG_WARN_FORMAT("env='%s', body '%s' does not have safety geometry group '%s', not changing any visibility.", GetNameId()%pbody->GetName()%groupname);
+                return false;
+            }
+            setGroupNames.clear();
+            setGroupNames.insert(groupname);
+        }
+
+        std::vector<KinBodyPtr> vBodies;
+        GetBodies(vBodies, 0);
+        bool bChanged = false;
+        for(const KinBodyPtr& pTargetBody : vBodies) {
+            bool bBodyChanged = false;
+            for(const std::string& targetGroupName : setGroupNames) {
+                bBodyChanged |= pTargetBody->SetSafetyGeometriesVisible(visible, targetGroupName);
+            }
+            if( bBodyChanged ) {
+                RAVELOG_INFO_FORMAT("env='%s', set the safety geometries visible=%d on body '%s' keyed on body '%s'.", GetNameId()%(int)visible%pTargetBody->GetName()%pbody->GetName());
+                bChanged = true;
+            }
+        }
+        return bChanged;
+    }
+
     void GetBodiesWithReadableInterface(std::vector<KinBodyPtr>& vBodiesWithReadableInterface, const std::string& id, uint64_t timeout) const override
     {
         vBodiesWithReadableInterface.clear();

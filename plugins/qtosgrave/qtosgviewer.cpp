@@ -149,6 +149,8 @@ QtOSGViewer::QtOSGViewer(EnvironmentBasePtr penv, std::istream& sinput, QCoreApp
                     "Accepts 0/1 value that decides whether to render the figure plots in the camera image through GetCameraImage");
     RegisterCommand("SetItemVisualization",boost::bind(&QtOSGViewer::_SetItemVisualizationCommand, this, _1, _2),
                     "sets the visualization mode of a kinbody/render item in the viewer");
+    RegisterCommand("GetSafetyGeometryRenderInfo",boost::bind(&QtOSGViewer::_GetSafetyGeometryRenderInfoCommand, this, _1, _2),
+                    "returns one 'linkindex groupname/geometryname' line per safety geometry node currently in the OSG scene graph of the given body");
     RegisterCommand("ShowWorldAxes",boost::bind(&QtOSGViewer::_ShowWorldAxesCommand, this, _1, _2),
                     "Accepts 0/1 value that decides whether to render the cross hairs");
     RegisterCommand("SetNearPlane", boost::bind(&QtOSGViewer::_SetNearPlaneCommand, this, _1, _2),
@@ -1140,6 +1142,37 @@ void QtOSGViewer::_SetItemVisualization(std::string& itemname, std::string& visu
             it->second->SetVisualizationMode(visualizationmode);
         }
     }
+}
+
+bool QtOSGViewer::_GetSafetyGeometryRenderInfoCommand(ostream& sout, istream& sinput)
+{
+    std::string bodyname;
+    sinput >> bodyname;
+    if( bodyname.empty() ) {
+        return false;
+    }
+    std::string output;
+    _PostToGUIThread(boost::bind(&QtOSGViewer::_GetSafetyGeometryRenderInfo, this, bodyname, boost::ref(output)), ViewerCommandPriority::MEDIUM, true); // block so output is filled before returning
+    sout << output;
+    return true;
+}
+
+void QtOSGViewer::_GetSafetyGeometryRenderInfo(const std::string& bodyname, std::string& output)
+{
+    std::stringstream ss;
+    FOREACH(it, _mapbodies) {
+        if( it->second->GetName() != bodyname ) {
+            continue;
+        }
+        it->second->UpdateFromModel(); // apply any pending draw-state rebuild before introspecting
+        std::vector<std::pair<int, std::string> > vnames;
+        it->second->GetRenderedSafetyGeometryNames(vnames);
+        FOREACHC(itname, vnames) {
+            ss << itname->first << " " << itname->second << "\n";
+        }
+        break;
+    }
+    output = ss.str();
 }
 
 bool QtOSGViewer::_ShowWorldAxesCommand(ostream& sout, istream& sinput)
@@ -2379,6 +2412,7 @@ void QtOSGViewer::_UpdateEnvironment()
         if (!mapGUIFunctionLists.empty()) {
             _posgWidget->RequestRedraw();
         }
+        bool bnotify = false;
         FOREACH(itpriority, mapGUIFunctionLists) {
             list<GUIThreadFunctionPtr>& listGUIFunctions = itpriority->second;
             FOREACH(itmsg, listGUIFunctions) {
@@ -2388,7 +2422,13 @@ void QtOSGViewer::_UpdateEnvironment()
                 catch(const std::exception& ex) {
                     RAVELOG_WARN_FORMAT("gui thread function failed: %s", ex.what());
                 }
+                if( (*itmsg)->IsBlocking() ) {
+                    bnotify = true;
+                }
             }
+        }
+        if( bnotify ) {
+            _notifyGUIFunctionComplete.notify_all(); // wake callers blocked in _PostToGUIThread
         }
 
         // have to update model after messages since it can lock the environment

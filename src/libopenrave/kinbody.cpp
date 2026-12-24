@@ -5792,6 +5792,19 @@ bool KinBody::IsVisible() const
     return false;
 }
 
+bool KinBody::SetSafetyGeometriesVisible(bool visible, const std::string& groupname)
+{
+    bool bChanged = false;
+    FOREACH(itlink, _veclinks) {
+        bChanged |= (*itlink)->_SetSafetyGeometriesVisibleNoPostprocess(visible, groupname);
+    }
+    if( bChanged ) {
+        // visibility is purely visual, so notify draw listeners (e.g. the viewer) without invalidating collision caches
+        _PostprocessChangedParameters(Prop_LinkDraw);
+    }
+    return bChanged;
+}
+
 int8_t KinBody::DoesAffect(int jointindex, int linkindex ) const
 {
     CHECK_INTERNAL_COMPUTATION0;

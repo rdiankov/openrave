@@ -353,6 +353,7 @@ public:
     virtual void _StopTrackLink();
     virtual bool _TrackLink(KinBody::LinkPtr link, const RaveTransform<float>& linkRelativeTranslation, std::string infoText="");
     virtual void _SetItemVisualization(std::string& itemname, std::string& visualizationmode);
+    virtual void _GetSafetyGeometryRenderInfo(const std::string& bodyname, std::string& output);
     virtual void _SetProjectionMode(const std::string& projectionMode);
     virtual void _SetBkgndColor(const RaveVector<float>& color);
 
@@ -425,6 +426,7 @@ public:
     bool _PanCameraXDirectionCommand(ostream& sout, istream& sinput);
     bool _PanCameraYDirectionCommand(ostream& sout, istream& sinput);
     bool _SetCropContainerMarginsVisibleCommand(ostream& sout, istream& sinput);
+    bool _GetSafetyGeometryRenderInfoCommand(ostream& sout, istream& sinput);
 
     std::string _name;
     QCoreApplication* _pQtApp = nullptr; // the main application, do not delete

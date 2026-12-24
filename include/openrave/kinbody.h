@@ -1521,6 +1521,10 @@ protected:
         /// \param parameterschanged if true, will
         void _Update(bool parameterschanged=true, uint32_t extraParametersChanged=0);
 
+        /// \brief sets the visibility flags of the safety geometries without posting Prop_LinkDraw. \see SetSafetyGeometriesVisible
+        /// \return true if any geometry's visibility actually changed
+        bool _SetSafetyGeometriesVisibleNoPostprocess(bool visible, const std::string& groupname);
+
         std::vector<GeometryPtr> _vGeometries;         ///< \see GetGeometries
 
         LinkInfo _info; ///< parameter information of the link
@@ -3114,6 +3118,13 @@ public:
 
     /// \return true if any link of the KinBody is visible.
     bool IsVisible() const;
+
+    /// \brief sets the visibility of the safety extra geometries (LinkInfo::_mapExtraGeometriesSafety) on all links.
+    ///        Posts Prop_LinkDraw once so that viewers refresh. \see Link::SetSafetyGeometriesVisible
+    /// \param visible new visibility flag applied to the safety geometries
+    /// \param groupname if non-empty, only the safety group with this name is affected; if empty, all safety groups are affected
+    /// \return true if any geometry's visibility actually changed
+    bool SetSafetyGeometriesVisible(bool visible, const std::string& groupname=std::string());
 
     /// \brief Sets the joint values of the robot.
     ///

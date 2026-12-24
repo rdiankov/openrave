@@ -1362,6 +1362,11 @@ bool PyEnvironmentBase::SetCollisionCheckerByGroupName(const std::string& name, 
     return _penv->SetCollisionCheckerByGroupName(name, openravepy::GetCollisionChecker(pchecker));
 }
 
+bool PyEnvironmentBase::SetRobotSafetyGeometriesVisible(PyKinBodyPtr pbody, bool visible, const std::string& groupname)
+{
+    return _penv->SetRobotSafetyGeometriesVisible(openravepy::GetKinBody(pbody), visible, groupname);
+}
+
 py::typing::Optional<PyCollisionCheckerBasePtr> PyEnvironmentBase::GetCollisionChecker()
 {
     return py::to_object(openravepy::toPyCollisionChecker(_penv->GetCollisionChecker(), shared_from_this()));
@@ -3867,6 +3872,7 @@ Because race conditions can pop up when trying to lock the openrave environment 
                      .def("Clone",pclonename, PY_ARGS("reference", "clonedEnvName", "options") DOXY_FN(EnvironmentBase,Clone))
                      .def("SetCollisionChecker",&PyEnvironmentBase::SetCollisionChecker, PY_ARGS("collisionchecker") DOXY_FN(EnvironmentBase,SetCollisionChecker))
                      .def("SetCollisionCheckerByGroupName",&PyEnvironmentBase::SetCollisionCheckerByGroupName, PY_ARGS("name","collisionchecker") DOXY_FN(EnvironmentBase,SetCollisionCheckerByGroupName))
+                     .def("SetRobotSafetyGeometriesVisible",&PyEnvironmentBase::SetRobotSafetyGeometriesVisible, PY_ARGS("body","visible") py::arg("groupname")="", DOXY_FN(EnvironmentBase,SetRobotSafetyGeometriesVisible))
                      .def("GetCollisionChecker",&PyEnvironmentBase::GetCollisionChecker, DOXY_FN(EnvironmentBase,GetCollisionChecker))
                      .def("GetCollisionCheckerByGroupName",&PyEnvironmentBase::GetCollisionCheckerByGroupName, DOXY_FN(EnvironmentBase,GetCollisionCheckerByGroupName))
                      .def("GetCollisionCheckers",&PyEnvironmentBase::GetCollisionCheckers, DOXY_FN(EnvironmentBase,GetCollisionCheckers))

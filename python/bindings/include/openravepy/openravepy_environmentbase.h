@@ -145,6 +145,7 @@ public:
 
     bool SetCollisionChecker(PyCollisionCheckerBasePtr pchecker);
     bool SetCollisionCheckerByGroupName(const std::string& name, PyCollisionCheckerBasePtr pchecker);
+    bool SetRobotSafetyGeometriesVisible(PyKinBodyPtr pbody, bool visible, const std::string& groupname=std::string());
     object GetCollisionCheckerByGroupName(const std::string& name);
     object GetCollisionCheckers();
     py::typing::Optional<PyCollisionCheckerBasePtr> GetCollisionChecker();
