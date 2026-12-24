@@ -32,6 +32,11 @@ namespace rplanners {
 
 namespace RampOptimizer = RampOptimizerInternal;
 
+static const dReal g_fSafetyCheckTimeStep = 0.01; ///< [s] time step to check the velocity predicted safety along the shortcut ramps
+static const dReal g_fSafetySpeedMultMargin = 0.98; ///< margin of the safe speed mult to scale down the velocities, as of fTimeBasedSurpassMult of the constraints
+static const dReal g_fSafetyRegionHalfTime = 0.1; ///< [s] half of the time around a violation of the velocity predicted safety, in which the shortcut slows down
+static const size_t g_nMaxSafetyWaypoints = 10; ///< max number of the safety waypoints of a shortcut
+
 class ParabolicSmoother2 : public PlannerBase, public RampOptimizer::FeasibilityCheckerBase, public RampOptimizer::RandomNumberGeneratorBase {
 
     class MyRampNDFeasibilityChecker : public RampOptimizer::RampNDFeasibilityChecker {
@@ -525,6 +530,22 @@ public:
         ConfigurationSpecification timeSpec;
         timeSpec.AddDeltaTimeGroup();
 
+        std::vector<SafetyCheckInfo> vsafetychecks;
+        FOREACH(itbody, vusedbodies) {
+            SafetyCheckInfo info;
+            (*itbody)->GetSafetyGeometryGroups(info.vgroups);
+            if( info.vgroups.empty() ) {
+                continue; // no safety geometries
+            }
+            info.probot = RaveInterfaceCast<RobotBase>(*itbody);
+            // the velocity-predicted check supports only the joints of robots, so fail instead of skipping the check
+            if( !info.probot || posSpec.FindCompatibleGroup("affine_transform " + (*itbody)->GetName(), false) != posSpec._vgroups.end() ) {
+                return OPENRAVE_PLANNER_STATUS(str(boost::format("env=%d, cannot check the safety geometries of body '%s' with configuration '%s'")%_environmentid%(*itbody)->GetName()%posSpec._vgroups.at(0).name), PS_Failed);
+            }
+            posSpec.ExtractUsedIndices(KinBodyConstPtr(*itbody), info.vdofindices, info.vconfigindices);
+            vsafetychecks.push_back(info);
+        }
+
         std::vector<ConfigurationSpecification::Group>::const_iterator itcompatposgroup = ptraj->GetConfigurationSpecification().FindCompatibleGroup(posSpec._vgroups.at(0), false);
         OPENRAVE_ASSERT_FORMAT(itcompatposgroup != ptraj->GetConfigurationSpecification()._vgroups.end(), "Failed to find group %s in the passed-in trajectory", posSpec._vgroups.at(0).name, ORE_InvalidArguments);
 
@@ -788,14 +809,14 @@ public:
 #endif
 #ifdef SMOOTHER2_ENABLE_MERGING
                 if( parameters->maxmergeiterations > 0 ) {
-                    nummerges = _MergeConsecutiveSegments(parabolicpath, parameters->_fStepLength*0.99);
+                    nummerges = _MergeConsecutiveSegments(parabolicpath, parameters->_fStepLength*0.99, vsafetychecks);
                     if( nummerges < 0 ) {
                         return OPENRAVE_PLANNER_STATUS(str(boost::format("env=%d, Planning was interrupted")%_environmentid), PS_Interrupted);
                     }
                 }
 #endif
                 shortcutStartTime = utils::GetMicroTime();
-                numShortcuts = _Shortcut(parabolicpath, parameters->_nMaxIterations, this, parameters->_fStepLength*0.99);
+                numShortcuts = _Shortcut(parabolicpath, parameters->_nMaxIterations, this, parameters->_fStepLength*0.99, vsafetychecks);
 #ifdef SMOOTHER2_TIMING_DEBUG
                 _tShortcutEnd = utils::GetMicroTime();
 #endif
@@ -1435,6 +1456,33 @@ protected:
         SS_StateSettingFailed = 13,        // error occured when setting a state.
     };
 
+    /// \brief Robot in the configuration whose safety geometries have to be checked.
+    struct SafetyCheckInfo
+    {
+        RobotBasePtr probot;
+        std::vector<std::string> vgroups; ///< safety geometry groups of the robot
+        std::vector<int> vdofindices; ///< DOFs of the robot that are in the configuration
+        std::vector<int> vconfigindices; ///< index into the configuration for each of vdofindices
+    };
+
+    /// \brief Waypoint of the shortcut, which bounds the regions slowed down for the velocity predicted safety.
+    struct SafetyWaypoint
+    {
+        std::vector<dReal> vpos, vvel; ///< vvel is the velocity before the slowdown
+        dReal fTime = 0; ///< time from the start of the shortcut, updated by _InterpolateShortcut
+    };
+
+    /// \brief Slowdown of a shortcut for the velocity predicted safety: the pieces between the waypoints are scaled in time by their speed mults, so that only the regions near the safety geometries slow down.
+    struct SafetySlowDown
+    {
+        std::vector<SafetyWaypoint> vwaypoints;
+        std::vector<dReal> vpiecemults{1}; ///< speed mult of each piece. the waypoint velocities are scaled by the smaller mult of their pieces
+        std::vector<dReal> vreferenceaccellimits; ///< accellimits when the first region was made. the waypoint velocities are also scaled by the later slowdowns of the limits, such as those of the time-based constraints
+        dReal fNominalTime = -1; ///< duration of the shortcut without the slowdown
+        bool bUniform = false; ///< true if the limits are scaled down uniformly instead, since the regions made the shortcut detour
+        dReal fUniformVelMult = 1; ///< product of the velocity mults of the uniform slowdown
+    };
+
     /// \brief Keep related information about a zero-velocity point so that we can focus the sampling more around these
     /// points when shortcutting.
     struct ZeroVelPointInfo
@@ -1754,12 +1802,197 @@ protected:
         }
     }
 
+    /// \brief Interpolate the shortcut from (x0Vect, v0Vect) to (x1Vect, v1Vect) through the safety waypoints, each piece with the limits scaled by its speed mult, and set the times of the waypoints.
+    bool _InterpolateShortcut(const std::vector<dReal>& x0Vect, const std::vector<dReal>& x1Vect, const std::vector<dReal>& v0Vect, const std::vector<dReal>& v1Vect, SafetySlowDown& slowdown, const std::vector<dReal>& vellimits, const std::vector<dReal>& accellimits, std::vector<RampOptimizer::RampND>& rampndVectOut)
+    {
+        if( slowdown.vwaypoints.empty() && slowdown.vpiecemults[0] >= 1 ) {
+            return _interpolator.ComputeArbitraryVelNDTrajectory(x0Vect, x1Vect, v0Vect, v1Vect, _parameters->_vConfigLowerLimit, _parameters->_vConfigUpperLimit, vellimits, accellimits, rampndVectOut, true);
+        }
+        rampndVectOut.resize(0);
+        dReal fLimitsMult = 1; // slowdown of the limits since the first region, applied to the waypoint velocities so that the pieces are not forced to detour
+        for( size_t j = 0; j < slowdown.vreferenceaccellimits.size(); ++j ) {
+            if( slowdown.vreferenceaccellimits[j] > 0 ) {
+                fLimitsMult = min(fLimitsMult, RaveSqrt(accellimits[j]/slowdown.vreferenceaccellimits[j]));
+            }
+        }
+        dReal fTime = 0;
+        const size_t numWaypoints = slowdown.vwaypoints.size();
+        for( size_t ipiece = 0; ipiece <= numWaypoints; ++ipiece ) {
+            const std::vector<dReal>& xaVect = ipiece == 0 ? x0Vect : slowdown.vwaypoints[ipiece - 1].vpos;
+            const std::vector<dReal>& xbVect = ipiece == numWaypoints ? x1Vect : slowdown.vwaypoints[ipiece].vpos;
+            _vcachesafetyva = ipiece == 0 ? v0Vect : slowdown.vwaypoints[ipiece - 1].vvel;
+            _vcachesafetyvb = ipiece == numWaypoints ? v1Vect : slowdown.vwaypoints[ipiece].vvel;
+            if( ipiece > 0 ) {
+                const dReal fMult = fLimitsMult*min(slowdown.vpiecemults[ipiece - 1], slowdown.vpiecemults[ipiece]);
+                for( dReal& fVel : _vcachesafetyva ) {
+                    fVel *= fMult;
+                }
+            }
+            if( ipiece < numWaypoints ) {
+                const dReal fMult = fLimitsMult*min(slowdown.vpiecemults[ipiece], slowdown.vpiecemults[ipiece + 1]);
+                for( dReal& fVel : _vcachesafetyvb ) {
+                    fVel *= fMult;
+                }
+            }
+            const dReal fPieceMult = slowdown.vpiecemults[ipiece];
+            _vcachesafetyvellimits = vellimits;
+            _vcachesafetyaccellimits = accellimits;
+            for( size_t j = 0; j < vellimits.size(); ++j ) {
+                _vcachesafetyvellimits[j] = max(fPieceMult*vellimits[j], max(RaveFabs(_vcachesafetyva[j]), RaveFabs(_vcachesafetyvb[j]))); // the ends of the piece are fixed
+                _vcachesafetyaccellimits[j] *= fPieceMult*fPieceMult;
+            }
+            if( !_interpolator.ComputeArbitraryVelNDTrajectory(xaVect, xbVect, _vcachesafetyva, _vcachesafetyvb, _parameters->_vConfigLowerLimit, _parameters->_vConfigUpperLimit, _vcachesafetyvellimits, _vcachesafetyaccellimits, _cacheSafetyRampNDVect, true) ) {
+                return false;
+            }
+            for( const RampOptimizer::RampND& rampnd : _cacheSafetyRampNDVect ) {
+                fTime += rampnd.GetDuration();
+                rampndVectOut.push_back(rampnd);
+            }
+            if( ipiece < numWaypoints ) {
+                slowdown.vwaypoints[ipiece].fTime = fTime;
+            }
+        }
+        return true;
+    }
+
+    /// \brief Scale down vellimits and accellimits by the velocity mult, as the time-based constraints do.
+    void _ScaleDownLimits(dReal fVelMult, const std::vector<dReal>& v0Vect, const std::vector<dReal>& v1Vect, std::vector<dReal>& vellimits, std::vector<dReal>& accellimits) const
+    {
+        for( size_t j = 0; j < vellimits.size(); ++j ) {
+            const dReal fMinVel = max(RaveFabs(v0Vect[j]), RaveFabs(v1Vect[j])); // the ends of the shortcut are fixed
+            vellimits[j] = max(fMinVel, fVelMult*vellimits[j]);
+            accellimits[j] *= fVelMult*fVelMult;
+        }
+    }
+
+    /// \brief Remove the slowdown regions, so that the next slowdowns scale down vellimits and accellimits uniformly, since the regions can make the shortcut detour.
+    /// \return true if the shortcut had the slowdown regions
+    bool _SlowDownUniformly(SafetySlowDown& slowdown) const
+    {
+        if( slowdown.bUniform || *std::min_element(slowdown.vpiecemults.begin(), slowdown.vpiecemults.end()) >= 1 ) {
+            return false;
+        }
+        slowdown.vwaypoints.clear();
+        slowdown.vpiecemults.assign(1, 1);
+        slowdown.vreferenceaccellimits.clear();
+        slowdown.bUniform = true;
+        return true;
+    }
+
+    /// \brief Slow down the shortcut only near the configuration that violates the velocity predicted safety the most, by scaling in time the region around it by the safe speed mult.
+    /// When the regions make the shortcut longer than the uniform slowdown of the slowest region, scale down vellimits and accellimits uniformly instead.
+    /// The ends of the shortcut are on the path, so they are not checked.
+    /// \param fShortcutTime the duration of rampndVect
+    /// \return 0 if the ramps are safe, CFO_CheckTimeBasedConstraints if slowed down, CFO_CheckEnvCollisions if slowing down does not help.
+    int _SlowDownForSafety(const std::vector<RampOptimizer::RampND>& rampndVect, dReal fShortcutTime, const std::vector<SafetyCheckInfo>& vsafetychecks, const std::vector<dReal>& v0Vect, const std::vector<dReal>& v1Vect, std::vector<dReal>& vellimits, std::vector<dReal>& accellimits, SafetySlowDown& slowdown)
+    {
+        if( vsafetychecks.empty() ) {
+            return 0;
+        }
+        if( slowdown.fNominalTime < 0 ) {
+            slowdown.fNominalTime = fShortcutTime;
+        }
+        if( !slowdown.bUniform && fShortcutTime*(*std::min_element(slowdown.vpiecemults.begin(), slowdown.vpiecemults.end())) > slowdown.fNominalTime && _SlowDownUniformly(slowdown) ) {
+            RAVELOG_VERBOSE_FORMAT("env=%d, slowdown regions make the shortcut longer than the uniform slowdown. fShortcutTime=%f", _environmentid%fShortcutTime);
+            return CFO_CheckTimeBasedConstraints;
+        }
+        dReal fMinSpeedMult = 1, fMinTime = 0;
+        dReal fRampStartTime = 0;
+        int isample = 1;
+        for( size_t irampnd = 0; irampnd < rampndVect.size(); ++irampnd ) {
+            const RampOptimizer::RampND& rampnd = rampndVect[irampnd];
+            const dReal fRampEndTime = fRampStartTime + rampnd.GetDuration();
+            for( ; isample*g_fSafetyCheckTimeStep < fRampEndTime; ++isample ) {
+                const dReal fRampTime = isample*g_fSafetyCheckTimeStep - fRampStartTime;
+                rampnd.EvalPos(fRampTime, _vcachesafetypos);
+                rampnd.EvalVel(fRampTime, _vcachesafetyvel);
+                for( const SafetyCheckInfo& info : vsafetychecks ) {
+                    _vcachesafetyrobotpos.resize(0);
+                    _vcachesafetyrobotvel.resize(0);
+                    for( int configindex : info.vconfigindices ) {
+                        _vcachesafetyrobotpos.push_back(_vcachesafetypos.at(configindex));
+                        _vcachesafetyrobotvel.push_back(_vcachesafetyvel.at(configindex));
+                    }
+                    const dReal fSafeSpeedMult = info.probot->ComputeVelocityPredictedSafeSpeedMult(_vcachesafetyrobotpos, _vcachesafetyrobotvel, info.vdofindices, std::vector<KinBodyConstPtr>(), info.vgroups, fMinSpeedMult);
+                    if( fSafeSpeedMult <= 0 ) {
+                        RAVELOG_VERBOSE_FORMAT("env=%d, shortcut collides with the safety geometries at rest or even at the lowest speed mult", _environmentid);
+                        return CFO_CheckEnvCollisions;
+                    }
+                    if( fSafeSpeedMult < fMinSpeedMult ) {
+                        fMinSpeedMult = fSafeSpeedMult;
+                        fMinTime = isample*g_fSafetyCheckTimeStep;
+                    }
+                }
+            }
+            fRampStartTime = fRampEndTime;
+        }
+        if( fMinSpeedMult >= 1 ) {
+            return 0;
+        }
+        const dReal fVelMult = g_fSafetySpeedMultMargin*fMinSpeedMult;
+        if( slowdown.bUniform ) {
+            slowdown.fUniformVelMult *= fVelMult;
+            if( slowdown.fUniformVelMult < 0.01 ) {
+                RAVELOG_VERBOSE_FORMAT("env=%d, cannot slow down the shortcut more for the velocity predicted safety. fMinSpeedMult=%f", _environmentid%fMinSpeedMult);
+                return CFO_CheckEnvCollisions;
+            }
+            _ScaleDownLimits(fVelMult, v0Vect, v1Vect, vellimits, accellimits);
+            return CFO_CheckTimeBasedConstraints;
+        }
+        // the piece of the violation
+        std::vector<SafetyWaypoint>& vwaypoints = slowdown.vwaypoints;
+        size_t ipiece = 0;
+        while( ipiece < vwaypoints.size() && vwaypoints[ipiece].fTime <= fMinTime ) {
+            ++ipiece;
+        }
+        if( slowdown.vpiecemults[ipiece] >= 1 ) {
+            // a new region around the violation, bounded by new waypoints unless the region reaches the bounds of the piece
+            if( vwaypoints.size() + 2 > g_nMaxSafetyWaypoints ) {
+                RAVELOG_VERBOSE_FORMAT("env=%d, cannot add more slowdown regions to the shortcut. fMinSpeedMult=%f", _environmentid%fMinSpeedMult);
+                return CFO_CheckEnvCollisions;
+            }
+            if( slowdown.vreferenceaccellimits.empty() ) {
+                slowdown.vreferenceaccellimits = accellimits;
+            }
+            const dReal fPieceStartTime = ipiece == 0 ? 0 : vwaypoints[ipiece - 1].fTime;
+            const dReal fPieceEndTime = ipiece == vwaypoints.size() ? fShortcutTime : vwaypoints[ipiece].fTime;
+            const dReal fRegionTimes[2] = {fMinTime - g_fSafetyRegionHalfTime, fMinTime + g_fSafetyRegionHalfTime};
+            const bool bAddWaypoints[2] = {fRegionTimes[0] > fPieceStartTime + 0.5*g_fSafetyRegionHalfTime, fRegionTimes[1] < fPieceEndTime - 0.5*g_fSafetyRegionHalfTime};
+            for( int iside = 1; iside >= 0; --iside ) { // the end first, so that ipiece stays the index of the piece of the violation
+                if( !bAddWaypoints[iside] ) {
+                    continue;
+                }
+                SafetyWaypoint waypoint;
+                waypoint.fTime = fRegionTimes[iside];
+                dReal fWaypointRampStartTime = 0;
+                size_t iwaypointrampnd = 0;
+                while( iwaypointrampnd + 1 < rampndVect.size() && waypoint.fTime > fWaypointRampStartTime + rampndVect[iwaypointrampnd].GetDuration() ) {
+                    fWaypointRampStartTime += rampndVect[iwaypointrampnd].GetDuration();
+                    ++iwaypointrampnd;
+                }
+                rampndVect[iwaypointrampnd].EvalPos(waypoint.fTime - fWaypointRampStartTime, waypoint.vpos);
+                rampndVect[iwaypointrampnd].EvalVel(waypoint.fTime - fWaypointRampStartTime, waypoint.vvel);
+                vwaypoints.insert(vwaypoints.begin() + ipiece, waypoint);
+                slowdown.vpiecemults.insert(slowdown.vpiecemults.begin() + ipiece, 1); // the piece of the violation is not slowed down yet
+            }
+            if( bAddWaypoints[0] ) {
+                ++ipiece;
+            }
+        }
+        slowdown.vpiecemults[ipiece] *= fVelMult;
+        if( slowdown.vpiecemults[ipiece] < 0.01 ) {
+            RAVELOG_VERBOSE_FORMAT("env=%d, cannot slow down the shortcut more for the velocity predicted safety. fMinSpeedMult=%f", _environmentid%fMinSpeedMult);
+            return CFO_CheckEnvCollisions;
+        }
+        return CFO_CheckTimeBasedConstraints;
+    }
+
     /// \brief Merge consecutive trajectory segments. Here we try to remove each zeroVelPoint by
     /// merging the ramps before and after the zeroVelPoint. The content of this function is basically
     /// almost identical to _Shortcut except that instead of sampling two time instants t0, t1 at
     /// each iteration, we deterministically choose them to be time instants before and after a
     /// zeroVelPoint, respectively.
-    int _MergeConsecutiveSegments(RampOptimizer::ParabolicPath& parabolicpath, dReal minTimeStep)
+    int _MergeConsecutiveSegments(RampOptimizer::ParabolicPath& parabolicpath, dReal minTimeStep, std::vector<SafetyCheckInfo>& vsafetychecks)
     {
         int nummerges = 0;
         if( _vZeroVelPointInfos.size() == 0 ) {
@@ -1903,6 +2136,7 @@ protected:
 
                 dReal fCurVelMult = fStartTimeVelMult;
                 dReal fCurAccelMult = fStartTimeAccelMult;
+                SafetySlowDown safetyslowdown;
 
                 bool bSuccess = false;
                 size_t maxSlowDownTries = 100;
@@ -1915,7 +2149,7 @@ protected:
                     _nCallsInterpolator += 1;
                     _tStartInterpolator = utils::GetMicroTime();
 #endif
-                    bool res = _interpolator.ComputeArbitraryVelNDTrajectory(x0Vect, x1Vect, v0Vect, v1Vect, _parameters->_vConfigLowerLimit, _parameters->_vConfigUpperLimit, vellimits, accellimits, shortcutRampNDVect, true);
+                    bool res = _InterpolateShortcut(x0Vect, x1Vect, v0Vect, v1Vect, safetyslowdown, vellimits, accellimits, shortcutRampNDVect);
 #ifdef SMOOTHER2_TIMING_DEBUG
                     _tEndInterpolator = utils::GetMicroTime();
                     _totalTimeInterpolator += 0.000001f*(float)(_tEndInterpolator - _tStartInterpolator);
@@ -1971,6 +2205,14 @@ protected:
 
                     RampOptimizer::CheckReturn retcheck(0);
                     iIterProgress += 0x10;
+
+                    const int safetyret = _SlowDownForSafety(shortcutRampNDVect, segmentTime, vsafetychecks, v0Vect, v1Vect, vellimits, accellimits, safetyslowdown);
+                    if( safetyret == CFO_CheckTimeBasedConstraints ) {
+                        continue; // interpolate again with the slowdown
+                    }
+                    else if( safetyret != 0 ) {
+                        break;
+                    }
 
                     do { // Start checking constraints.
                         if( _parameters->SetStateValues(x1Vect) != 0 ) {
@@ -2130,6 +2372,9 @@ protected:
                     // Finished checking constraints. Now see what retcheck.retcode is
                     iIterProgress += 0x1000;
 
+                    if( (retcheck.retcode & (CFO_CheckEnvCollisions|CFO_CheckSelfCollisions)) && _SlowDownUniformly(safetyslowdown) ) {
+                        continue; // the slowdown regions can make the shortcut detour into the obstacles
+                    }
                     if( retcheck.retcode == 0 ) {
                         // Shortcut is successful.
                         bSuccess = true;
@@ -2507,7 +2752,7 @@ protected:
     }
 
     /// \brief Return the number of successful shortcut.
-    int _Shortcut(RampOptimizer::ParabolicPath& parabolicpath, int numIters, RampOptimizer::RandomNumberGeneratorBase* rng, dReal minTimeStep)
+    int _Shortcut(RampOptimizer::ParabolicPath& parabolicpath, int numIters, RampOptimizer::RandomNumberGeneratorBase* rng, dReal minTimeStep, std::vector<SafetyCheckInfo>& vsafetychecks)
     {
         int numShortcuts = 0;
         _DumpParabolicPath(parabolicpath, _dumplevel, 0);
@@ -2749,6 +2994,7 @@ protected:
 
                 dReal fCurVelMult = fStartTimeVelMult;
                 dReal fCurAccelMult = fStartTimeAccelMult;
+                SafetySlowDown safetyslowdown;
 
                 bool bSuccess = false;
                 size_t maxSlowDownTries = 100;
@@ -2761,7 +3007,7 @@ protected:
                     _nCallsInterpolator += 1;
                     _tStartInterpolator = utils::GetMicroTime();
 #endif
-                    bool res = _interpolator.ComputeArbitraryVelNDTrajectory(x0Vect, x1Vect, v0Vect, v1Vect, _parameters->_vConfigLowerLimit, _parameters->_vConfigUpperLimit, vellimits, accellimits, shortcutRampNDVect, true);
+                    bool res = _InterpolateShortcut(x0Vect, x1Vect, v0Vect, v1Vect, safetyslowdown, vellimits, accellimits, shortcutRampNDVect);
 #ifdef SMOOTHER2_TIMING_DEBUG
                     _tEndInterpolator = utils::GetMicroTime();
                     _totalTimeInterpolator += 0.000001f*(float)(_tEndInterpolator - _tStartInterpolator);
@@ -2817,6 +3063,14 @@ protected:
 
                     RampOptimizer::CheckReturn retcheck(0);
                     iIterProgress += 0x10;
+
+                    const int safetyret = _SlowDownForSafety(shortcutRampNDVect, segmentTime, vsafetychecks, v0Vect, v1Vect, vellimits, accellimits, safetyslowdown);
+                    if( safetyret == CFO_CheckTimeBasedConstraints ) {
+                        continue; // interpolate again with the slowdown
+                    }
+                    else if( safetyret != 0 ) {
+                        break;
+                    }
 
                     do { // Start checking constraints.
                         if( _parameters->SetStateValues(x1Vect) != 0 ) {
@@ -2976,6 +3230,9 @@ protected:
                     // Finished checking constraints. Now see what retcheck.retcode is
                     iIterProgress += 0x1000;
 
+                    if( (retcheck.retcode & (CFO_CheckEnvCollisions|CFO_CheckSelfCollisions)) && _SlowDownUniformly(safetyslowdown) ) {
+                        continue; // the slowdown regions can make the shortcut detour into the obstacles
+                    }
                     if( retcheck.retcode == 0 ) {
                         // Shortcut is successful.
                         bSuccess = true;
@@ -3623,6 +3880,8 @@ protected:
     std::vector<dReal> _cacheX0Vect, _cacheX1Vect, _cacheV0Vect, _cacheV1Vect, _cacheTVect; ///< used in PlanPath and _Shortcut
     std::vector<dReal> _cacheTempX0Vect, _cacheTempV0Vect; ///< used in _Shortcut
     RampOptimizer::RampND _cacheRampND, _cacheFrontTrimRampND, _cacheBackTrimRampND;
+    std::vector<dReal> _vcachesafetypos, _vcachesafetyvel, _vcachesafetyrobotpos, _vcachesafetyrobotvel, _vcachesafetyvellimits, _vcachesafetyaccellimits, _vcachesafetyva, _vcachesafetyvb; ///< used in _SlowDownForSafety and _InterpolateShortcut
+    std::vector<RampOptimizer::RampND> _cacheSafetyRampNDVect; ///< used in _InterpolateShortcut
     std::vector<RampOptimizer::RampND> _cacheRampNDVect; ///< use cases: 1. being passed to _ComputeRampWithZeroVelEndpoints when retrieving cubic waypoints from input traj
                                                          ///             2. in _SetMileStones: being passed to _ComputeRampWithZeroVelEndpoints
                                                          ///             3. handles the finalized set of RampNDs before writing to OpenRAVE trajectory
