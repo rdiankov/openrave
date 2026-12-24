@@ -1375,6 +1375,49 @@ private:
     /// \brief update RobotBase according to new RobotBaseInfo, returns false if update cannot be performed and requires InitFromInfo
     virtual UpdateFromInfoResult UpdateFromRobotInfo(const RobotBaseInfo& info);
 
+    /// \brief Check collision at the configuration predicted from the given velocity.
+    ///
+    /// \param[in] vDOFPositions : current DOF values corresponding to vDOFIndices.
+    /// \param[in] vDOFVelocities : DOF velocities used to predict the future configuration.
+    /// \param[in] vDOFIndices : DOF indices that vDOFPositions and vDOFVelocities correspond to.
+    /// \param[in] vSafetyGeometryBodies : if non-empty, restrict collision checking to these bodies.
+    /// \param[in] vSafetyGeometryGroups : safety geometry groups to check. if empty, GetSafetyGeometryGroups of this robot.
+    /// \return true if the predicted configuration is in collision. By default, true if ComputeVelocityPredictedSafeSpeedMult is less than 1.
+    virtual bool CheckVelocityPredictedCollision(const std::vector<dReal>& vDOFPositions,
+                                                 const std::vector<dReal>& vDOFVelocities,
+                                                 const std::vector<int>& vDOFIndices,
+                                                 const std::vector<OpenRAVE::KinBodyConstPtr>& vSafetyGeometryBodies,
+                                                 const std::vector<std::string>& vSafetyGeometryGroups)
+    {
+        return ComputeVelocityPredictedSafeSpeedMult(vDOFPositions, vDOFVelocities, vDOFIndices, vSafetyGeometryBodies, vSafetyGeometryGroups, 1) < 1;
+    }
+
+    /// \brief Compute the largest speed mult, such that the configurations predicted from the velocities scaled by any speed mult up to it are collision free.
+    ///
+    /// \param[in] vDOFPositions : current DOF values corresponding to vDOFIndices.
+    /// \param[in] vDOFVelocities : DOF velocities at the speed mult 1.
+    /// \param[in] vDOFIndices : DOF indices that vDOFPositions and vDOFVelocities correspond to.
+    /// \param[in] vSafetyGeometryBodies : if non-empty, restrict collision checking to these bodies.
+    /// \param[in] vSafetyGeometryGroups : safety geometry groups to check. if empty, GetSafetyGeometryGroups of this robot.
+    /// \param[in] fMaxSpeedMult : upper bound of the result.
+    /// \return the speed mult in [0, fMaxSpeedMult]. 0 if the robot collides at rest, or the prediction collides even at the lowest speed mult. fMaxSpeedMult if IsVelocityPredictedSafetySupported is false.
+    /// The state of the robot is kept, since the planners call it in the middle of their checks.
+    virtual dReal ComputeVelocityPredictedSafeSpeedMult(const std::vector<dReal>& vDOFPositions,
+                                                        const std::vector<dReal>& vDOFVelocities,
+                                                        const std::vector<int>& vDOFIndices,
+                                                        const std::vector<OpenRAVE::KinBodyConstPtr>& vSafetyGeometryBodies,
+                                                        const std::vector<std::string>& vSafetyGeometryGroups,
+                                                        dReal fMaxSpeedMult)
+    {
+        return fMaxSpeedMult;
+    }
+
+    /// \brief true if this robot computes ComputeVelocityPredictedSafeSpeedMult.
+    virtual bool IsVelocityPredictedSafetySupported() const
+    {
+        return false;
+    }
+
 protected:
     RobotBase(EnvironmentBasePtr penv);
 
