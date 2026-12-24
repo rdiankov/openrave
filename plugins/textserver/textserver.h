@@ -2067,7 +2067,7 @@ protected:
 
         CollisionReportPtr preport(new CollisionReport());
         vector<KinBody::LinkConstPtr> empty;
-        CollisionOptionsStateSaver optionsaver(GetEnv()->GetCollisionChecker(),CO_Contacts);
+        CollisionOptionsStateSaver optionsaver(GetEnv(), CO_Contacts, false, COO_Add);
         if( linkindex >= 0 ) {
             if( GetEnv()->CheckCollision(KinBody::LinkConstPtr(pbody->GetLinks().at(linkindex)), vignore, empty,preport)) {
                 os << "1 ";
@@ -2114,8 +2114,7 @@ protected:
         EnvironmentLock lock(GetEnv()->GetMutex());
         KinBodyPtr pbody = orMacroGetBody(is);
 
-        int oldoptions = GetEnv()->GetCollisionChecker()->GetCollisionOptions();
-        GetEnv()->GetCollisionChecker()->SetCollisionOptions(oldoptions|CO_Contacts);
+        CollisionOptionsStateSaver optionSaver(GetEnv(), CO_Contacts, false, COO_Add);
 
         CollisionReportPtr preport(new CollisionReport());
         RAY r;
@@ -2151,7 +2150,6 @@ protected:
             }
         }
 
-        GetEnv()->GetCollisionChecker()->SetCollisionOptions(oldoptions);
         FOREACH(it, info) {
             os << *it << " ";
         }
