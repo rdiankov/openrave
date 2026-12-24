@@ -5624,6 +5624,7 @@ void KinBody::_AttachBody(KinBodyPtr pbody)
     _listAttachedBodies.push_back(pbody);
     pbody->_listAttachedBodies.push_back(shared_kinbody());
     _PostprocessChangedParameters(Prop_BodyAttached);
+    pbody->_PostprocessChangedParameters(Prop_BodyAttached); // its attached bodies changed too
 }
 
 bool KinBody::_RemoveAttachedBody(KinBody &body)
