@@ -980,6 +980,19 @@ void CollisionCheckerBaseInitializer::init_openravepy_collisionchecker()
 #endif
     ;
 
+#ifdef USE_PYBIND11_PYTHON_BINDINGS
+    enum_<CollisionOptionsOperation>(m, "CollisionOptionsOperation", py::arithmetic() DOXY_ENUM(CollisionOptionsOperation))
+#else
+    enum_<CollisionOptionsOperation>("CollisionOptionsOperation" DOXY_ENUM(CollisionOptionsOperation))
+#endif
+    .value("Add",COO_Add)
+    .value("Remove",COO_Remove)
+    .value("Set",COO_Set)
+#ifdef USE_PYBIND11_PYTHON_BINDINGS
+    .export_values()
+#endif
+    ;
+
     bool (PyCollisionCheckerBase::*pcolb)(PyKinBodyPtr) = &PyCollisionCheckerBase::CheckCollision;
     bool (PyCollisionCheckerBase::*pcolbr)(PyKinBodyPtr, PyCollisionReportPtr) = &PyCollisionCheckerBase::CheckCollision;
     bool (PyCollisionCheckerBase::*pcolbb)(PyKinBodyPtr,PyKinBodyPtr) = &PyCollisionCheckerBase::CheckCollision;

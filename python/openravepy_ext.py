@@ -49,24 +49,38 @@ def RobotStateSaver(body,options=None):
     return body.CreateRobotStateSaver(options)
 
 class CollisionOptionsStateSaver(object):
-    """Saves/restores the state of the collision checker options
+    """Saves/restores the state of the collision checker options.
+
+    checkerOrEnv may be a single collision checker, or an environment (then all of its collision checkers are saved).
+    options is applied per checker according to operation (Add/Remove/Set); default Set.
     """
-    def __init__(self,checker,options=None,required=True):
-        self.checker=checker
+    def __init__(self,checkerOrEnv,options=None,required=True,operation=None):
+        if isinstance(checkerOrEnv, openravepy_int.Environment):
+            self.checkers = checkerOrEnv.GetCollisionCheckers()
+        else:
+            self.checkers = [checkerOrEnv]
+        self.operation = openravepy_int.CollisionOptionsOperation.Set if operation is None else operation
         self.oldoptions = None
         self.newoptions=options
         self.required = required
     def __enter__(self):
         if self.newoptions is not None:
-            self.oldoptions = self.checker.GetCollisionOptions()
-            success = self.checker.SetCollisionOptions(self.newoptions)
-            if not success and self.required:
-                self.checker.SetCollisionOptions(self.oldoptions)
-                raise ValueError('Failed to set options 0x%x on checker %s'%(self.newoptions,str(self.checker.GetXMLId())))
-    
+            self.oldoptions = [checker.GetCollisionOptions() for checker in self.checkers]
+            for oldoptions, checker in zip(self.oldoptions, self.checkers):
+                if self.operation == openravepy_int.CollisionOptionsOperation.Add:
+                    newoptions = oldoptions | self.newoptions
+                elif self.operation == openravepy_int.CollisionOptionsOperation.Remove:
+                    newoptions = oldoptions & (~self.newoptions)
+                else:
+                    newoptions = self.newoptions
+                if not checker.SetCollisionOptions(newoptions) and self.required:
+                    self.__exit__(None, None, None)
+                    raise ValueError('Failed to set options 0x%x on checker %s'%(newoptions,str(checker.GetXMLId())))
+
     def __exit__(self, type, value, traceback):
         if self.oldoptions is not None:
-            self.checker.SetCollisionOptions(self.oldoptions)
+            for oldoptions, checker in zip(self.oldoptions, self.checkers):
+                checker.SetCollisionOptions(oldoptions)
 
 def with_destroy(fn):
     """a decorator that always calls openravepy_int.RaveDestroy at the function end"""

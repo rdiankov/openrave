@@ -598,20 +598,69 @@ int CollisionReport::SetLinkGeomCollision(const KinBody::LinkConstPtr& plink1, c
     return 0;
 }
 
-CollisionOptionsStateSaver::CollisionOptionsStateSaver(CollisionCheckerBasePtr p, int newoptions, bool required)
+CollisionOptionsStateSaver::CollisionOptionsStateSaver(CollisionCheckerBasePtr p, int options, bool required, const CollisionOptionsOperation operation)
 {
-    _oldoptions = p->GetCollisionOptions();
-    _p = p;
-    if( !_p->SetCollisionOptions(newoptions) ) {
-        if( required ) {
-            throw openrave_exception(str(boost::format(_("Failed to set collision options %d in checker %s\n"))%newoptions%_p->GetXMLId()));
-        }
+    _vCheckers.push_back(p);
+    _vOldOptions.push_back(p->GetCollisionOptions());
+    _ApplyOptions(options, required, operation);
+}
+
+CollisionOptionsStateSaver::CollisionOptionsStateSaver(EnvironmentBasePtr pEnv, int options, bool required, const CollisionOptionsOperation operation)
+{
+    // initialize checkers and old options
+    pEnv->GetCollisionCheckers(_vCheckers);
+    _vOldOptions.reserve(_vCheckers.size());
+    for(const CollisionCheckerBasePtr& pChecker : _vCheckers) {
+        _vOldOptions.push_back(pChecker->GetCollisionOptions());
     }
+    _ApplyOptions(options, required, operation);
 }
 
 CollisionOptionsStateSaver::~CollisionOptionsStateSaver()
 {
-    _p->SetCollisionOptions(_oldoptions);
+    _Restore();
+}
+
+void CollisionOptionsStateSaver::_ApplyOptions(int options, bool required, const CollisionOptionsOperation operation)
+{
+    // try setting
+    int iCheckerFailed = -1;
+    for(int iChecker = 0; iChecker < (int)_vCheckers.size(); ++iChecker) {
+        const int newOptions = _ComputeNewOption(_vOldOptions.at(iChecker), options, operation);
+        if( !_vCheckers.at(iChecker)->SetCollisionOptions(newOptions) && required ) {
+            iCheckerFailed = iChecker;
+            break;
+        }
+    }
+
+    // if failed, restore first, and then throw.
+    if( iCheckerFailed >= 0 ) {
+        _Restore();
+        throw openrave_exception(str(boost::format(_("Failed to set collision options %d in checker %s\n"))%_ComputeNewOption(_vOldOptions[iCheckerFailed], options, operation)%_vCheckers[iCheckerFailed]->GetXMLId()));
+    }
+}
+
+void CollisionOptionsStateSaver::_Restore()
+{
+    for(int iChecker = 0; iChecker < (int)_vCheckers.size(); ++iChecker) {
+        _vCheckers.at(iChecker)->SetCollisionOptions(_vOldOptions.at(iChecker));
+    }
+}
+
+int CollisionOptionsStateSaver::_ComputeNewOption(int oldOptions, int optionsModification, const CollisionOptionsOperation operation)
+{
+    switch( operation )
+    {
+    case COO_Add:
+        return oldOptions | optionsModification;
+    case COO_Remove:
+        return oldOptions & (~optionsModification);
+    case COO_Set:
+        return optionsModification;
+    default:
+        break;
+    }
+    throw openrave_exception(str(boost::format(_("Unknown CollisionOptionsOperation %s\n"))%operation));
 }
 
 } // end namespace OpenRAVE
