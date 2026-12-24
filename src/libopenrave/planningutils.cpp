@@ -602,7 +602,7 @@ PlannerStatus _PlanActiveDOFTrajectory(TrajectoryBasePtr traj, RobotBasePtr prob
 
     EnvironmentBasePtr env = traj->GetEnv();
     EnvironmentLock lockenv(env->GetMutex());
-    CollisionOptionsStateSaver optionstate(env->GetCollisionChecker(),env->GetCollisionChecker()->GetCollisionOptions()|CO_ActiveDOFs,false);
+    CollisionOptionsStateSaver optionstate(env,CO_ActiveDOFs,false,COO_Add);
     PlannerBasePtr planner = RaveCreatePlanner(env,plannername.size() > 0 ? plannername : string("parabolicsmoother"));
     TrajectoryTimingParametersPtr params(new TrajectoryTimingParameters());
     params->SetRobotActiveJoints(probot);
@@ -677,7 +677,7 @@ PlannerStatus ActiveDOFTrajectorySmoother::PlanPath(TrajectoryBasePtr traj, int 
     }
 
     EnvironmentBasePtr env = traj->GetEnv();
-    CollisionOptionsStateSaver optionstate(env->GetCollisionChecker(),env->GetCollisionChecker()->GetCollisionOptions()|CO_ActiveDOFs,false);
+    CollisionOptionsStateSaver optionstate(env,CO_ActiveDOFs,false,COO_Add);
     PlannerStatus status = _planner->PlanPath(traj, planningoptions);
     if( status.GetStatusCode() & PS_HasSolution ) {
         if( RaveGetDebugLevel() & Level_VerifyPlans ) {
@@ -2274,6 +2274,21 @@ void GetDHParameters(std::vector<DHParameter>& vparameters, KinBodyConstPtr pbod
     }
 }
 
+/// \brief Get the safety geometry groups of each body. Call it for every Check, since a constraint can outlive an update of the bodies.
+static void _GetSafetyGeometryGroups(const std::list<KinBodyPtr>& listCheckBodies, std::vector<std::vector<std::string> >& vSafetyGeometryGroups)
+{
+    vSafetyGeometryGroups.resize(listCheckBodies.size());
+    size_t iBody = 0;
+    for(const KinBodyPtr& pbody : listCheckBodies) {
+        std::vector<std::string>& vGroupNames = vSafetyGeometryGroups[iBody++];
+        vGroupNames.clear();
+        // zero-dof bodies are skipped in _CheckState
+        if( pbody->GetDOF() > 0 ) {
+            pbody->GetSafetyGeometryGroups(vGroupNames);
+        }
+    }
+}
+
 DynamicsCollisionConstraint::DynamicsCollisionConstraint(PlannerBase::PlannerParametersConstPtr parameters, const std::list<KinBodyPtr>& listCheckBodies, int filtermask) : _listCheckBodies(listCheckBodies), _filtermask(filtermask), _torquelimitmode(DC_NominalTorque), _perturbation(0.1)
 {
     BOOST_ASSERT(listCheckBodies.size()>0);
@@ -2312,6 +2327,19 @@ void DynamicsCollisionConstraint::SetTorqueLimitMode(DynamicsConstraintsType tor
 void DynamicsCollisionConstraint::SetPerturbation(dReal perturbation)
 {
     _perturbation = perturbation;
+}
+
+/// \brief Mask the options with the filter mask, but keep CFO_CheckTimeBasedConstraints if there are safety geometries to check.
+///
+/// Callers filter CFO_CheckTimeBasedConstraints out to ignore the torque limits, which must not disable the velocity-predicted safety geometry check.
+static int _MaskCheckOptions(int options, int filtermask, const std::vector<std::vector<std::string> >& vSafetyGeometryGroups)
+{
+    for(const std::vector<std::string>& vGroupNames : vSafetyGeometryGroups) {
+        if( !vGroupNames.empty() ) {
+            return options & (filtermask|CFO_CheckTimeBasedConstraints);
+        }
+    }
+    return options & filtermask;
 }
 
 int DynamicsCollisionConstraint::_SetAndCheckState(PlannerBase::PlannerParametersConstPtr params, const std::vector<dReal>& vdofvalues, const std::vector<dReal>& vdofvelocities, const std::vector<dReal>& vdofaccels, int options, ConstraintFilterReturnPtr filterreturn)
@@ -2369,7 +2397,7 @@ int DynamicsCollisionConstraint::_SetAndCheckState(PlannerBase::PlannerParameter
 
 int DynamicsCollisionConstraint::_CheckState(const std::vector<dReal>& vdofvelocities, const std::vector<dReal>& vdofaccels, int options, ConstraintFilterReturnPtr filterreturn)
 {
-    options &= _filtermask;
+    options = _MaskCheckOptions(options, _filtermask, _vSafetyGeometryGroups);
     if( (options&CFO_CheckUserConstraints) && !!_usercheckfns[0] ) {
         if( !_usercheckfns[0]() ) {
             if( IS_DEBUGLEVEL(Level_Verbose) ) {
@@ -2378,10 +2406,12 @@ int DynamicsCollisionConstraint::_CheckState(const std::vector<dReal>& vdofveloc
             return CFO_CheckUserConstraints;
         }
     }
-    if( options & CFO_CheckTimeBasedConstraints && vdofvelocities.size() > 0 && vdofaccels.size() > 0 && (_torquelimitmode != DC_Unknown && _torquelimitmode != DC_IgnoreTorque) ) {
+    if( (options & _filtermask & CFO_CheckTimeBasedConstraints) && vdofvelocities.size() > 0 && vdofaccels.size() > 0 && (_torquelimitmode != DC_Unknown && _torquelimitmode != DC_IgnoreTorque) ) {
         // check dynamics only when velocities and accelerations are given
+        int iBody = -1;
         FOREACHC(itbody, _listCheckBodies) {
             KinBodyPtr pbody = *itbody;
+            iBody++;
 
             // if zero dof, do not check dynamic limits nor torque limits.
             if( pbody->GetDOF() == 0 ) {
@@ -2459,6 +2489,7 @@ int DynamicsCollisionConstraint::_CheckState(const std::vector<dReal>& vdofveloc
                 }
             }
             else {
+                continue;
                 // if no support for dynamic limits, try ComputeInverseDynamics
                 _vtorquevalues.resize(0);
                 FOREACHC(itjoint, pbody->GetJoints()) {
@@ -2513,6 +2544,53 @@ int DynamicsCollisionConstraint::_CheckState(const std::vector<dReal>& vdofveloc
                         }
                     }
                 }
+            }
+        }
+    }
+    // RAVELOG_DEBUG_FORMAT("Check1 %d", (options & CFO_CheckTimeBasedConstraints));
+    if( options & CFO_CheckTimeBasedConstraints && vdofvelocities.size() > 0 ) {
+        // check dynamics only when velocities and accelerations are given
+        int iBody = -1;
+        FOREACHC(itbody, _listCheckBodies) {
+            KinBodyPtr pbody = *itbody;
+            iBody++;
+
+            // if zero dof, do not check dynamic limits nor torque limits.
+            if( pbody->GetDOF() == 0 ) {
+                continue;
+            }
+
+            // velocity predicted safety: the robot has to be slowed down to the speed mult up to which the configurations predicted from the velocities are free
+            const std::vector<std::string>& vSafetyGeometryGroups = _vSafetyGeometryGroups.at(iBody);
+            if( vSafetyGeometryGroups.empty() ) {
+                continue;
+            }
+            OpenRAVE::RobotBasePtr pRobot = OPENRAVE_DYNAMIC_POINTER_CAST<RobotBase>(pbody);
+            if( !pRobot ) {
+                continue; // only robots predict their configurations
+            }
+            _vdofindices.resize(pbody->GetDOF());
+            for(int i = 0; i < pbody->GetDOF(); ++i) {
+                _vdofindices[i] = i;
+            }
+            pbody->GetDOFValues(_vfulldofvalues);
+            pbody->GetDOFVelocities(_vfulldofvelocities);
+            const dReal fSafeSpeedMult = pRobot->ComputeVelocityPredictedSafeSpeedMult(_vfulldofvalues, _vfulldofvelocities, _vdofindices, std::vector<KinBodyConstPtr>(), vSafetyGeometryGroups, 1);
+            if( fSafeSpeedMult <= 0 ) {
+                // colliding at rest, or the prediction collides even at the lowest speed mult, so slowing down does not help
+                if( IS_DEBUGLEVEL(Level_Verbose) ) {
+                    _PrintOnFailure(str(boost::format("rejected velocity predicted safety of %s, colliding at rest or even at the lowest speed mult")%pbody->GetName()));
+                }
+                return CFO_CheckEnvCollisions;
+            }
+            if( fSafeSpeedMult < 1 ) {
+                if( IS_DEBUGLEVEL(Level_Verbose) ) {
+                    _PrintOnFailure(str(boost::format("rejected velocity predicted safety of %s, safe speed mult %f")%pbody->GetName()%fSafeSpeedMult));
+                }
+                if( !!filterreturn ) {
+                    filterreturn->_fTimeBasedSurpassMult = std::min(filterreturn->_fTimeBasedSurpassMult, fSafeSpeedMult);
+                }
+                return CFO_CheckTimeBasedConstraints;
             }
         }
     }
@@ -2585,7 +2663,8 @@ inline std::ostream& RaveSerializeValues(std::ostream& O, const std::vector<dRea
 
 int DynamicsCollisionConstraint::Check(const std::vector<dReal>& q0, const std::vector<dReal>& q1, const std::vector<dReal>& dq0, const std::vector<dReal>& dq1, dReal timeelapsed, IntervalType interval, int options, ConstraintFilterReturnPtr filterreturn)
 {
-    int maskoptions = options&_filtermask;
+    _GetSafetyGeometryGroups(_listCheckBodies, _vSafetyGeometryGroups);
+    int maskoptions = _MaskCheckOptions(options, _filtermask, _vSafetyGeometryGroups);
     int maskinterval = interval & IT_IntervalMask;
     int maskinterpolation = interval & IT_InterpolationMask;
     // Current flow:
@@ -3644,7 +3723,8 @@ int DynamicsCollisionConstraint::Check(const std::vector<dReal>& q0, const std::
 
     BOOST_ASSERT(_listCheckBodies.size()>0);
     const int _environmentid = _listCheckBodies.front()->GetEnv()->GetId();
-    const int maskoptions = options & _filtermask;
+    _GetSafetyGeometryGroups(_listCheckBodies, _vSafetyGeometryGroups);
+    const int maskoptions = _MaskCheckOptions(options, _filtermask, _vSafetyGeometryGroups);
     const int maskinterval = interval & IT_IntervalMask;
     const int maskinterpolation = interval & IT_InterpolationMask;
     const size_t ndof = params->GetDOF();
