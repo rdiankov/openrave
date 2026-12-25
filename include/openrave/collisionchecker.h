@@ -225,6 +225,8 @@ public:
     virtual const std::string& GetBodyGeometryGroup(KinBodyConstPtr pbody) const OPENRAVE_DUMMY_IMPLEMENTATION;
 
     /// \brief marks this checker as dedicated to safety geometry. the logic of the safety geometry check differs from that of non-safety geometry.
+    ///
+    /// Besides the safety geometry groups, SetBodyGeometryGroup of such a checker accepts the non-safety groups derived from the group of the checker, i.e. "<group>,...". e.g. its geometries enlarged by a padding.
     /// \throw OpenRAVEException ORE_NotImplemented when enabling it on a checker that does not override this to support safety geometry.
     virtual void SetSafetyGeometryChecker(bool bIsSafetyGeometryChecker) {
         if( bIsSafetyGeometryChecker ) {

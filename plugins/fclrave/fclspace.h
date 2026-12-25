@@ -316,6 +316,11 @@ private:
         boost::function<void()> _fn;
         bool _bDoRemove;
     };
+    /// \brief returns true if groupname is derived from the group of this safety geometry checker, i.e. "<group>,...". e.g. its geometries enlarged by a padding.
+    inline bool _IsDerivedSafetyGroup(const std::string& groupname) const {
+        return _bIsSafetyGeometryChecker && !_geometrygroup.empty() && groupname.size() > _geometrygroup.size() && groupname[_geometrygroup.size()] == ',' && groupname.compare(0, _geometrygroup.size(), _geometrygroup) == 0;
+    }
+
     void _ResetCurrentGeometryCallback(boost::weak_ptr<FCLKinBodyInfo> _pinfo);
 
     void _ResetGeometryGroupsCallback(boost::weak_ptr<FCLKinBodyInfo> _pinfo);

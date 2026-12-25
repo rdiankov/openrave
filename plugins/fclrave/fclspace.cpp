@@ -77,6 +77,7 @@ void FCLSpace::ReloadKinBodyLinks(KinBodyConstPtr pbody, FCLKinBodyInfoPtr pinfo
     pinfo->vlinks.clear();
     pinfo->vlinks.reserve(pbody->GetLinks().size());
     pinfo->bHasGeometries = false;
+    const bool bIsDerivedSafetyGroup = _IsDerivedSafetyGroup(pinfo->_geometrygroup);
 
     FOREACHC(itlink, pbody->GetLinks()) {
         const KinBody::LinkPtr& plink = *itlink;
@@ -84,20 +85,24 @@ void FCLSpace::ReloadKinBodyLinks(KinBodyConstPtr pbody, FCLKinBodyInfoPtr pinfo
 
         fcl::AABB enclosingBV;
 
-        // if the link carries the group (0: non-safety, 1: safety, -1: not carried), its safety classification must match the checker; otherwise safety and non-safety geometry would be silently mixed.
-        const int nLinkGroupSafetyState = plink->GetGroupSafetyState(pinfo->_geometrygroup);
-        if( nLinkGroupSafetyState >= 0 && (nLinkGroupSafetyState == 1) != _bIsSafetyGeometryChecker ) {
-            throw OpenRAVE::OpenRAVEException(str(boost::format("env=%s, geometry group '%s' of body '%s' link '%s': the link's safety classification (%d) of the group does not match the collision checker (isSafetyGeometryChecker=%d); safety geometry can only be checked by a safety geometry collision checker, and vice versa")%_penv->GetNameId()%pinfo->_geometrygroup%pbody->GetName()%plink->GetName()%nLinkGroupSafetyState%(int)_bIsSafetyGeometryChecker), OpenRAVE::ORE_InvalidState);
+        // with a group derived from the safety group of this checker, the links that do not carry it keep their safety geometries.
+        const bool bCarriesDerivedGroup = bIsDerivedSafetyGroup && plink->GetGroupSafetyState(pinfo->_geometrygroup) >= 0;
+        const std::string& linkgeometrygroup = bIsDerivedSafetyGroup && !bCarriesDerivedGroup ? _geometrygroup : pinfo->_geometrygroup;
+
+        // if the link carries the group (0: non-safety, 1: safety, -1: not carried), its safety classification must match the checker; otherwise safety and non-safety geometry would be silently mixed. A derived group is an ordinary group.
+        const int nLinkGroupSafetyState = plink->GetGroupSafetyState(linkgeometrygroup);
+        if( nLinkGroupSafetyState >= 0 && (nLinkGroupSafetyState == 1) != _bIsSafetyGeometryChecker && !bCarriesDerivedGroup ) {
+            throw OpenRAVE::OpenRAVEException(str(boost::format("env=%s, geometry group '%s' of body '%s' link '%s': the link's safety classification (%d) of the group does not match the collision checker (isSafetyGeometryChecker=%d); safety geometry can only be checked by a safety geometry collision checker, and vice versa")%_penv->GetNameId()%linkgeometrygroup%pbody->GetName()%plink->GetName()%nLinkGroupSafetyState%(int)_bIsSafetyGeometryChecker), OpenRAVE::ORE_InvalidState);
         }
 
         // Glue code for a unified access to geometries
         if(nLinkGroupSafetyState >= 0) {
-            const std::vector<KinBody::GeometryInfoPtr>& vgeometryinfos = plink->GetGeometriesFromGroup(pinfo->_geometrygroup);
+            const std::vector<KinBody::GeometryInfoPtr>& vgeometryinfos = plink->GetGeometriesFromGroup(linkgeometrygroup);
             FOREACH(itgeominfo, vgeometryinfos) {
                 const KinBody::GeometryInfoPtr& pgeominfo = *itgeominfo;
                 if( !pgeominfo ) {
                     int igeominfo = itgeominfo - vgeometryinfos.begin();
-                    throw OpenRAVE::OpenRAVEException(str(boost::format("Failed to access geometry info %d for link %s:%s with geometrygroup %s")%igeominfo%plink->GetParent()->GetName()%plink->GetName()%pinfo->_geometrygroup), OpenRAVE::ORE_InvalidState);
+                    throw OpenRAVE::OpenRAVEException(str(boost::format("Failed to access geometry info %d for link %s:%s with geometrygroup %s")%igeominfo%plink->GetParent()->GetName()%plink->GetName()%linkgeometrygroup), OpenRAVE::ORE_InvalidState);
                 }
                 const KinBody::GeometryInfo& geominfo = *pgeominfo;
                 const CollisionGeometryPtr pfclgeom = _CreateFCLGeomFromGeometryInfo(geominfo);
