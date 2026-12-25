@@ -1650,11 +1650,11 @@ public:
         return false;
     }
 
-    virtual CollisionCheckerBasePtr GetCollisionChecker() const {
+    virtual CollisionCheckerBasePtr GetCollisionChecker() const override {
         return _vCollisionCheckers.size() > 0 ? _vCollisionCheckers.front() : CollisionCheckerBasePtr();
     }
 
-    virtual CollisionCheckerBasePtr GetCollisionCheckerByGroupName(const std::string& groupname) const {
+    virtual CollisionCheckerBasePtr GetCollisionCheckerByGroupName(const std::string& groupname) const override {
         const std::vector<std::string>::const_iterator itName = std::find(_vCollisionCheckerGroupNames.begin(), _vCollisionCheckerGroupNames.end(), groupname);
         if( itName != _vCollisionCheckerGroupNames.end() ) {
             const size_t iChecker = std::distance(_vCollisionCheckerGroupNames.begin(), itName);
@@ -1665,7 +1665,7 @@ public:
         }
     }
 
-    virtual void GetCollisionCheckers(std::vector<CollisionCheckerBasePtr>& vCheckers) const {
+    virtual void GetCollisionCheckers(std::vector<CollisionCheckerBasePtr>& vCheckers) const override {
         vCheckers = _vCollisionCheckers;
     }
 
