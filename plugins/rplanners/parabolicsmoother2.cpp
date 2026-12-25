@@ -533,9 +533,11 @@ public:
         std::vector<SafetyCheckInfo> vsafetychecks;
         FOREACH(itbody, vusedbodies) {
             SafetyCheckInfo info;
-            (*itbody)->GetSafetyGeometryGroups(info.vgroups);
+            if( _parameters->checkVelocityPredictedSafety ) {
+                (*itbody)->GetSafetyGeometryGroups(info.vgroups);
+            }
             if( info.vgroups.empty() ) {
-                continue; // no safety geometries
+                continue; // no safety geometries to check
             }
             info.probot = RaveInterfaceCast<RobotBase>(*itbody);
             // the velocity-predicted check supports only the joints of robots, so fail instead of skipping the check
@@ -1113,9 +1115,7 @@ public:
 
     virtual int ConfigFeasible(const std::vector<dReal>& q0, const std::vector<dReal>& dq0, int options)
     {
-        if( _bUsePerturbation ) {
-            options |= CFO_CheckWithPerturbation;
-        }
+        options = _AddCheckOptions(options);
         try {
             return _parameters->CheckPathAllConstraints(q0, q0, dq0, dq0, 0, IT_OpenStart, options);
         }
@@ -1130,9 +1130,7 @@ public:
     /// some value if the configuration violates some time-based constraints.
     virtual RampOptimizer::CheckReturn ConfigFeasible2(const std::vector<dReal>& q0, const std::vector<dReal>& dq0, int options)
     {
-        if( _bUsePerturbation ) {
-            options |= CFO_CheckWithPerturbation;
-        }
+        options = _AddCheckOptions(options);
         try {
 #ifdef SMOOTHER2_TIMING_DEBUG
             _nCallsCheckPathAllConstraints_SegmentFeasible2 += 1;
@@ -1173,9 +1171,7 @@ public:
         }
 
         rampndVectOut.resize(0);
-        if( _bUsePerturbation ) {
-            options |= CFO_CheckWithPerturbation;
-        }
+        options = _AddCheckOptions(options);
 
         bool bExpectedModifiedConfigurations = (_parameters->fCosManipAngleThresh > -1 + g_fEpsilonLinear);
         if( bExpectedModifiedConfigurations || _bmanipconstraints ) {
@@ -1493,6 +1489,18 @@ protected:
         dReal leftneighbor;  // the first switch time to the left of this zero-velocity point
         dReal rightneighbor; // the first switch time to the right of this zero-velocity point
     };
+
+    /// \brief Add the options that come from the parameters to the options of a constraint check.
+    int _AddCheckOptions(int options) const
+    {
+        if( _bUsePerturbation ) {
+            options |= CFO_CheckWithPerturbation;
+        }
+        if( !_parameters->checkVelocityPredictedSafety ) {
+            options |= CFO_IgnoreVelocityPredictedSafety;
+        }
+        return options;
+    }
 
     /// \brief Time-parameterize the ordered set of waypoints to a trajectory that stops at every
     /// waypoint. _SetMilestones also adds some extra waypoints to the original set if any two

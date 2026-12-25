@@ -179,9 +179,7 @@ public:
 
     virtual PiecewisePolynomials::CheckReturn CheckConfigAllConstraints(const std::vector<dReal>& xVect, const std::vector<dReal>& vVect, const std::vector<dReal>& aVect, int options)
     {
-        if( _bUsePerturbation ) {
-            options |= CFO_CheckWithPerturbation;
-        }
+        options = _AddCheckOptions(options);
         try {
 #ifdef JERK_LIMITED_SMOOTHER_TIMING_DEBUG
             _StartCaptureCheckPathAllConstraints();
@@ -223,9 +221,7 @@ public:
 
         vChunksOut.resize(0);
 
-        if( _bUsePerturbation ) {
-            options |= CFO_CheckWithPerturbation;
-        }
+        options = _AddCheckOptions(options);
 
 // #ifdef JERK_LIMITED_SMOOTHER_VALIDATE
 //         // Always get the intermediate configurations for validation
@@ -416,6 +412,7 @@ public:
             checkCollisionOptions |= CFO_CheckSelfCollisions;
         }
         if( checkCollisionOptions != 0 ) {
+            checkCollisionOptions |= CFO_FromTrajectorySmoother;
             try {
                 std::vector<dReal>::const_iterator it = _constraintReturn->_configurations.begin();
                 for( size_t itime = 0; itime < _constraintReturn->_configurationtimes.size(); ++itime, it += _ndof ) {
@@ -647,6 +644,18 @@ protected:
         }
         RAVELOG_DEBUG_FORMAT("env=%d, Finished time-parameterizating the initial piecewise linear path. numWaypoints: %d -> %d", _envId%ptraj->GetNumWaypoints()%vWaypoints.size());
         return PS_HasSolution;
+    }
+
+    /// \brief Add the options that come from the parameters to the options of a constraint check.
+    int _AddCheckOptions(int options) const
+    {
+        if( _bUsePerturbation ) {
+            options |= CFO_CheckWithPerturbation;
+        }
+        if( !_parameters->checkVelocityPredictedSafety ) {
+            options |= CFO_IgnoreVelocityPredictedSafety;
+        }
+        return options;
     }
 
     /// \brief Compute an initial timing for an ordered set of waypoints. To maintain the geometry
@@ -1050,7 +1059,7 @@ protected:
     // Members
     //
     const int requiredCheckOptions = CFO_CheckEnvCollisions|CFO_CheckSelfCollisions|CFO_CheckTimeBasedConstraints|CFO_CheckUserConstraints; ///< option required each chunk is required to check with before it can be marked with constraintChecked=true.
-    const int defaultCheckOptions = 0xffff; ///< default option for checking
+    const int defaultCheckOptions = 0xffff|CFO_FromTrajectorySmoother; ///< default option for checking
 
     // for planning
     PiecewisePolynomials::InterpolatorBasePtr _pinterpolator;

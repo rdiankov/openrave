@@ -2274,8 +2274,8 @@ void GetDHParameters(std::vector<DHParameter>& vparameters, KinBodyConstPtr pbod
     }
 }
 
-/// \brief Get the safety geometry groups of each body, empty if the body does not support the velocity prediction. Call it for every Check, since a constraint can outlive an update of the bodies.
-static void _GetSafetyGeometryGroups(const std::list<KinBodyPtr>& listCheckBodies, std::vector<std::vector<std::string> >& vSafetyGeometryGroups)
+/// \brief Get the safety geometry groups of each body, empty if the body does not support the velocity prediction or options has CFO_IgnoreVelocityPredictedSafety. Call it for every Check, since a constraint can outlive an update of the bodies.
+static void _GetSafetyGeometryGroups(const std::list<KinBodyPtr>& listCheckBodies, int options, std::vector<std::vector<std::string> >& vSafetyGeometryGroups)
 {
     vSafetyGeometryGroups.resize(listCheckBodies.size());
     size_t iBody = 0;
@@ -2287,7 +2287,7 @@ static void _GetSafetyGeometryGroups(const std::list<KinBodyPtr>& listCheckBodie
             pbody->GetSafetyGeometryGroups(vGroupNames); // throws if a checker is missing, so call it for all bodies
             // without the prediction, the collision checkers alone check the safety geometries, so the velocities are not needed
             const RobotBasePtr pRobot = RaveInterfaceCast<RobotBase>(pbody);
-            if( !pRobot || !pRobot->IsVelocityPredictedSafetySupported() ) {
+            if( (options & CFO_IgnoreVelocityPredictedSafety) || !pRobot || !pRobot->IsVelocityPredictedSafetySupported() ) {
                 vGroupNames.clear();
             }
         }
@@ -2667,7 +2667,7 @@ inline std::ostream& RaveSerializeValues(std::ostream& O, const std::vector<dRea
 
 int DynamicsCollisionConstraint::Check(const std::vector<dReal>& q0, const std::vector<dReal>& q1, const std::vector<dReal>& dq0, const std::vector<dReal>& dq1, dReal timeelapsed, IntervalType interval, int options, ConstraintFilterReturnPtr filterreturn)
 {
-    _GetSafetyGeometryGroups(_listCheckBodies, _vSafetyGeometryGroups);
+    _GetSafetyGeometryGroups(_listCheckBodies, options, _vSafetyGeometryGroups);
     int maskoptions = _MaskCheckOptions(options, _filtermask, _vSafetyGeometryGroups);
     int maskinterval = interval & IT_IntervalMask;
     int maskinterpolation = interval & IT_InterpolationMask;
@@ -3727,7 +3727,7 @@ int DynamicsCollisionConstraint::Check(const std::vector<dReal>& q0, const std::
 
     BOOST_ASSERT(_listCheckBodies.size()>0);
     const int _environmentid = _listCheckBodies.front()->GetEnv()->GetId();
-    _GetSafetyGeometryGroups(_listCheckBodies, _vSafetyGeometryGroups);
+    _GetSafetyGeometryGroups(_listCheckBodies, options, _vSafetyGeometryGroups);
     const int maskoptions = _MaskCheckOptions(options, _filtermask, _vSafetyGeometryGroups);
     const int maskinterval = interval & IT_IntervalMask;
     const int maskinterpolation = interval & IT_InterpolationMask;
