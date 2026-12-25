@@ -2274,7 +2274,7 @@ void GetDHParameters(std::vector<DHParameter>& vparameters, KinBodyConstPtr pbod
     }
 }
 
-/// \brief Get the safety geometry groups of each body. Call it for every Check, since a constraint can outlive an update of the bodies.
+/// \brief Get the safety geometry groups of each body, empty if the body does not support the velocity prediction. Call it for every Check, since a constraint can outlive an update of the bodies.
 static void _GetSafetyGeometryGroups(const std::list<KinBodyPtr>& listCheckBodies, std::vector<std::vector<std::string> >& vSafetyGeometryGroups)
 {
     vSafetyGeometryGroups.resize(listCheckBodies.size());
@@ -2284,7 +2284,12 @@ static void _GetSafetyGeometryGroups(const std::list<KinBodyPtr>& listCheckBodie
         vGroupNames.clear();
         // zero-dof bodies are skipped in _CheckState
         if( pbody->GetDOF() > 0 ) {
-            pbody->GetSafetyGeometryGroups(vGroupNames);
+            pbody->GetSafetyGeometryGroups(vGroupNames); // throws if a checker is missing, so call it for all bodies
+            // without the prediction, the collision checkers alone check the safety geometries, so the velocities are not needed
+            const RobotBasePtr pRobot = RaveInterfaceCast<RobotBase>(pbody);
+            if( !pRobot || !pRobot->IsVelocityPredictedSafetySupported() ) {
+                vGroupNames.clear();
+            }
         }
     }
 }
@@ -2489,7 +2494,6 @@ int DynamicsCollisionConstraint::_CheckState(const std::vector<dReal>& vdofveloc
                 }
             }
             else {
-                continue;
                 // if no support for dynamic limits, try ComputeInverseDynamics
                 _vtorquevalues.resize(0);
                 FOREACHC(itjoint, pbody->GetJoints()) {
